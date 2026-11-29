@@ -114,7 +114,7 @@ static void print_tokens(const token_list_t *tokens) {
 
 typedef enum { MODE_NORMAL, MODE_TOKENS, MODE_AST } input_mode_t;
 
-static int process_input(const char *input, input_mode_t mode) {
+static int process_input(const char *input, input_mode_t mode, shell_state_t *state) {
     token_list_t tokens;
     lexer_error_t lex_error;
     int command_status = 0;
@@ -122,26 +122,28 @@ static int process_input(const char *input, input_mode_t mode) {
     if (!lexer_tokenize(input, &tokens, &lex_error)) {
         fprintf(stderr, "mysh: lexer: byte %zu: %s\n",
                 lex_error.position, lex_error.message);
+        state->last_status = 2;
         return 2;
     }
 
     if (mode == MODE_TOKENS) {
         print_tokens(&tokens);
     } else {
-                parser_result_t result = parser_parse(&tokens);
+        parser_result_t result = parser_parse(&tokens);
         if (!result.ok) {
             fprintf(stderr, "mysh: parser: byte %zu: %s\n",
                     result.error.position, result.error.message);
             token_list_free(&tokens);
+            state->last_status = 2;
             return 2;
         }
 
         ast_node_t *root = result.tree;
-        
+
         if (mode == MODE_AST) {
             ast_node_print(stdout, root);
         } else {
-            command_status = executor_run(root);
+            command_status = executor_run(root, state);
         }
         ast_node_free(root);
     }
@@ -149,6 +151,7 @@ static int process_input(const char *input, input_mode_t mode) {
 
     if (ferror(stdout) || fflush(stdout) == EOF) {
         fputs("mysh: output: write failed\n", stderr);
+        state->last_status = 1;
         return 1;
     }
     return command_status;
@@ -178,14 +181,14 @@ int main(int argc, char **argv) {
     if (read_from_stdin && argc == 1 && isatty(STDIN_FILENO)) {
         char *line = NULL;
         size_t capacity = 0;
-        int last_status = 0;
+        shell_state_t state = {0};
 
         for (;;) {
             if (fputs("mysh> ", stdout) == EOF ||
                 fflush(stdout) == EOF) {
                 fputs("mysh: output: failed to write prompt\n",
                       stderr);
-                last_status = 1;
+                state.last_status = 1;
                 break;
             }
 
@@ -198,17 +201,20 @@ int main(int argc, char **argv) {
                     int saved_errno = errno != 0 ? errno : EIO;
                     fprintf(stderr, "mysh: input: %s\n",
                             strerror(saved_errno));
-                    last_status = 1;
+                    state.last_status = 1;
                 }
 
                 break;
             }
 
-            last_status = process_input(line, mode);
+            process_input(line, mode, &state);
+            if (state.should_exit) {
+                break;
+            }
         }
 
         free(line);
-        return last_status;
+        return state.last_status;
     }
 
     if (read_from_stdin) {
@@ -220,7 +226,8 @@ int main(int argc, char **argv) {
         }
     }
 
-    int result = process_input(input, mode);
+    shell_state_t state = {0};
+    int result = process_input(input, mode, &state);
 
     if (read_from_stdin) {
         free(input);

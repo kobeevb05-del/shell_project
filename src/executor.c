@@ -89,7 +89,7 @@ static int exec_from_path(const ast_simple_t *command)
 
 typedef int (*builtin_fn)(const ast_simple_t *);
 
-// проверка на встроенную команду
+// проверка на встроенную команду (кроме exit, которой нужно состояние оболочки)
 static builtin_fn find_builtin(const char *name)
 {
     if (strcmp(name, "cd") == 0) {
@@ -101,13 +101,29 @@ static builtin_fn find_builtin(const char *name)
     if (strcmp(name, "echo") == 0) {
         return comm_echo;
     }
+    if (strcmp(name, "help") == 0) {
+        return comm_help;
+    }
     return NULL;
 }
 
-static int run_builtin_in_parent(const ast_node_t *node, builtin_fn fn)
+static bool is_builtin_command(const char *name)
+{
+    return find_builtin(name) != NULL || strcmp(name, "exit") == 0;
+}
+
+static int call_builtin(const ast_simple_t *command, shell_state_t *state)
+{
+    if (strcmp(command->argv[0], "exit") == 0) {
+        return comm_exit(command, state->last_status, &state->should_exit);
+    }
+    return find_builtin(command->argv[0])(command);
+}
+
+static int run_builtin_in_parent(const ast_node_t *node, shell_state_t *state)
 {
     if (node->redirection_count == 0) {
-        return fn(node->data.simple);
+        return call_builtin(node->data.simple, state);
     }
 
     int saved[2];
@@ -117,7 +133,7 @@ static int run_builtin_in_parent(const ast_node_t *node, builtin_fn fn)
 
     int status = redir_apply(node);
     if (status == 0) {
-        status = fn(node->data.simple);
+        status = call_builtin(node->data.simple, state);
     }
     if (redir_restore_std(saved) != 0) {
         status = 1;
@@ -125,22 +141,24 @@ static int run_builtin_in_parent(const ast_node_t *node, builtin_fn fn)
     return status;
 }
 
-static int run_node(const ast_node_t *node);
+static int run_node(const ast_node_t *node, shell_state_t *state);
 
 // настройка перенаправлений в ребенке, запуск подоболочки или команды
-static void run_child_stage(const ast_node_t *node)
+static void run_child_stage(const ast_node_t *node, const shell_state_t *state)
 {
     if (redir_apply(node) != 0) {
         _exit(1);
     }
     if (node->type == AST_SUBSHELL) {
-        _exit(run_node(node->data.child));
+        shell_state_t child_state = *state;
+        child_state.should_exit = false;
+        _exit(run_node(node->data.child, &child_state));
     }
 
     const ast_simple_t *command = node->data.simple;
-    builtin_fn fn = find_builtin(command->argv[0]);
-    if (fn != NULL) {
-        _exit(fn(command));
+    if (is_builtin_command(command->argv[0])) {
+        shell_state_t child_state = *state;
+        _exit(call_builtin(command, &child_state));
     }
 
     if (strchr(command->argv[0], '/') != NULL) {
@@ -191,7 +209,7 @@ static int wait_pipeline(size_t count, size_t started, const pid_t *pids)
 }
 
 // запуск конвейера
-static int run_pipeline(const ast_node_t *node, bool background)
+static int run_pipeline(const ast_node_t *node, bool background, const shell_state_t *state)
 {
     // дерево | в массив
     size_t count = 1;
@@ -258,7 +276,7 @@ static int run_pipeline(const ast_node_t *node, bool background)
                     _exit(print_errno("close"));
                 }
             }
-            run_child_stage(stages[i]);
+            run_child_stage(stages[i], state);
         }
 
         if (pid == -1) {
@@ -314,8 +332,8 @@ static bool is_supported(const ast_node_t *node)
     switch (node->type) {
     case AST_SIMPLE:
         return true;
-    case AST_PIPE:
-    case AST_SEQUENCE:
+    case AST_PIPE: 
+    case AST_SEQUENCE: 
     case AST_AND:
     case AST_OR:
         return is_supported(node->data.binary.left) &&
@@ -328,11 +346,12 @@ static bool is_supported(const ast_node_t *node)
 }
 
 // запуск фонового элемента (&): конвейеры через run_pipeline, остальное через fork
-static int run_background(const ast_node_t *node)
+// запуск фонового элемента (&): конвейеры через run_pipeline, остальное через fork
+static int run_background(const ast_node_t *node, const shell_state_t *state)
 {
     if (node->type == AST_SIMPLE || node->type == AST_PIPE ||
         node->type == AST_SUBSHELL) {
-        return run_pipeline(node, true);
+        return run_pipeline(node, true, state);
     }
 
     pid_t pid = fork();
@@ -340,53 +359,73 @@ static int run_background(const ast_node_t *node)
         return print_errno("fork");
     }
     if (pid == 0) {
-        _exit(run_node(node));
+        shell_state_t child_state = *state;
+        child_state.should_exit = false;
+        _exit(run_node(node, &child_state));
     }
     return 0;
 }
 
 // выполнение узла AST: списки, условия &&/||, фон &, встроенные и конвейеры
-static int run_node(const ast_node_t *node)
+static int run_node(const ast_node_t *node, shell_state_t *state)
 {
+    int status = 0;
+
     switch (node->type) {
     case AST_SEQUENCE:
-        run_node(node->data.binary.left);
-        return run_node(node->data.binary.right);
-    case AST_AND: {
-        int status = run_node(node->data.binary.left);
-        return status == 0 ? run_node(node->data.binary.right) : status;
-    }
-    case AST_OR: {
-        int status = run_node(node->data.binary.left);
-        return status != 0 ? run_node(node->data.binary.right) : status;
-    }
-    case AST_BACKGROUND:
-        return run_background(node->data.child);
-    case AST_SIMPLE: {
-        builtin_fn fn = find_builtin(node->data.simple->argv[0]);
-        if (fn != NULL) {
-            return run_builtin_in_parent(node, fn);
+        status = run_node(node->data.binary.left, state);
+        if (!state->should_exit) {
+            status = run_node(node->data.binary.right, state);
         }
-        return run_pipeline(node, false);
-    }
+        break;
+    case AST_AND:
+        status = run_node(node->data.binary.left, state);
+        if (!state->should_exit && status == 0) {
+            status = run_node(node->data.binary.right, state);
+        }
+        break;
+    case AST_OR:
+        status = run_node(node->data.binary.left, state);
+        if (!state->should_exit && status != 0) {
+            status = run_node(node->data.binary.right, state);
+        }
+        break;
+    case AST_BACKGROUND:
+        status = run_background(node->data.child, state);
+        break;
+    case AST_SIMPLE:
+        if (is_builtin_command(node->data.simple->argv[0])) {
+            status = run_builtin_in_parent(node, state);
+        } else {
+            status = run_pipeline(node, false, state);
+        }
+        break;
     case AST_PIPE:
     case AST_SUBSHELL:
-        return run_pipeline(node, false);
+        status = run_pipeline(node, false, state);
+        break;
+    default:
+        status = 2;
+        break;
     }
-    return 2;
+
+    state->last_status = status;
+    return status;
 }
 
-int executor_run(const ast_node_t *node)
+int executor_run(const ast_node_t *node, shell_state_t *state)
 {
     if (node == NULL) {
-        return 0;
+        return state->last_status;
     }
     if (!is_supported(node)) {
         fputs("mysh: executor: unsupported command syntax\n", stderr);
+        state->last_status = 2;
         return 2;
     }
     if (signals_init_background() != 0) {
+        state->last_status = 1;
         return 1;
     }
-    return run_node(node);
+    return run_node(node, state);
 }

@@ -124,3 +124,48 @@ write_error:
     perror("mysh: echo");
     return 1;
 }
+
+
+int comm_help(const ast_simple_t *command)
+{
+    if (command->argc != 1) {
+        fputs("mysh: help: arguments are not supported\n", stderr);
+        return 2;
+    }
+
+    if (dprintf(STDOUT_FILENO,
+                "Built-in commands:\n"
+                "  cd [dir]         change the working directory\n"
+                "  pwd              print the current working directory\n"
+                "  echo [-n] [args] print arguments\n"
+                "  help             show this help message\n"
+                "  exit [code]      exit the shell\n") < 0) {
+        perror("mysh: help");
+        return 1;
+    }
+    return 0;
+}
+
+int comm_exit(const ast_simple_t *command, int last_status, bool *should_exit)
+{
+    if (command->argc > 2) {
+        fputs("mysh: exit: too many arguments\n", stderr);
+        return 1;
+    }
+
+    *should_exit = true;
+    if (command->argc == 1) {
+        return last_status;
+    }
+
+    const char *arg = command->argv[1];
+    char *end = NULL;
+    errno = 0;
+    long long value = strtoll(arg, &end, 10);
+    if (arg[0] == '\0' || *end != '\0' || errno == ERANGE) {
+        fprintf(stderr, "mysh: exit: %s: numeric argument required\n", arg);
+        return 2;
+    }
+
+    return (int)((unsigned long long)value & 0xFFU);
+}
