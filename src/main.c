@@ -1,4 +1,3 @@
-/* Чтение ввода, выбор режима и передача результата между фазами разбора. */
 #include "parser.h"
 #include "executor.h"
 #include <errno.h>
@@ -9,7 +8,7 @@
 #include <string.h>
 #include <unistd.h>
 
-
+// читает одну строку из потока с повтором при сигнале EINTR
 static ssize_t read_line(char **line, size_t *capacity, FILE *stream) {
     for (;;) {
         errno = 0;
@@ -27,6 +26,42 @@ static ssize_t read_line(char **line, size_t *capacity, FILE *stream) {
     }
 }
 
+// добавляет прочитанную строку в общий динамический буфер команды
+static bool append_chunk(char **buffer, size_t *length, size_t *capacity,
+                         const char *chunk, size_t chunk_size) {
+    if (chunk_size > SIZE_MAX - *length - 1) {
+        errno = ENOMEM;
+        return false;
+    }
+
+    size_t required = *length + chunk_size + 1;
+    if (required > *capacity) {
+        size_t new_capacity = *capacity == 0 ? 256 : *capacity;
+        while (new_capacity < required) {
+            if (new_capacity > SIZE_MAX / 2) {
+                new_capacity = required;
+                break;
+            }
+            new_capacity *= 2;
+        }
+
+        char *new_buffer = realloc(*buffer, new_capacity);
+        if (new_buffer == NULL) {
+            errno = ENOMEM;
+            return false;
+        }
+
+        *buffer = new_buffer;
+        *capacity = new_capacity;
+    }
+
+    memcpy(*buffer + *length, chunk, chunk_size);
+    *length += chunk_size;
+    (*buffer)[*length] = '\0';
+    return true;
+}
+
+// читает весь ввод целиком (для файла или канала, не с клавиатуры)
 static char *read_all(FILE *stream) {
     char *line = NULL;
     size_t line_capacity = 0;
@@ -38,44 +73,11 @@ static char *read_all(FILE *stream) {
     ssize_t bytes;
 
     while ((bytes = read_line(&line, &line_capacity, stream)) >= 0) {
-        size_t chunk_size = (size_t)bytes;
-
-        if (chunk_size > SIZE_MAX - length - 1) {
+        if (!append_chunk(&buffer, &length, &capacity, line, (size_t)bytes)) {
             free(line);
             free(buffer);
-            errno = ENOMEM;
             return NULL;
         }
-
-        size_t required = length + chunk_size + 1;
-
-        if (required > capacity) {
-            size_t new_capacity = capacity == 0 ? 256 : capacity;
-
-            while (new_capacity < required) {
-                if (new_capacity > SIZE_MAX / 2) {
-                    new_capacity = required;
-                    break;
-                }
-                new_capacity *= 2;
-            }
-
-            char *new_buffer = realloc(buffer, new_capacity);
-
-            if (new_buffer == NULL) {
-                free(line);
-                free(buffer);
-                errno = ENOMEM;
-                return NULL;
-            }
-
-            buffer = new_buffer;
-            capacity = new_capacity;
-        }
-
-        memcpy(buffer + length, line, chunk_size);
-        length += chunk_size;
-        buffer[length] = '\0';
     }
 
     int saved_errno = errno;
@@ -93,6 +95,125 @@ static char *read_all(FILE *stream) {
     }
 
     return buffer;
+}
+
+static bool is_op_char(char c) {
+    return c == '|' || c == '&' || c == ';' || c == '(' || c == ')' ||
+           c == '<' || c == '>';
+}
+
+// проверяет, закончилась ли команда
+static bool needs_continuation(const char *input) {
+    char quote = '\0';
+    bool word_start = true;
+    bool line_cont = false;
+
+    for (size_t i = 0; input[i] != '\0'; ++i) {
+        char c = input[i];
+        line_cont = false;
+
+        if (quote == '\'') {
+            if (c == '\'') {
+                quote = '\0';
+            }
+            word_start = false;
+            continue;
+        }
+
+        if (quote == '"') {
+            if (c == '\\') {
+                if (input[i + 1] == '\n') {
+                    line_cont = true;
+                    ++i;
+                } else if (input[i + 1] != '\0') {
+                    ++i;
+                }
+            } else if (c == '"') {
+                quote = '\0';
+            }
+            word_start = false;
+            continue;
+        }
+
+        if (word_start && c == '#') {
+            while (input[i] != '\0' && input[i] != '\n') {
+                ++i;
+            }
+            if (input[i] == '\0') {
+                break;
+            }
+            word_start = true;
+            continue;
+        }
+
+        if (c == ' ' || c == '\t' || c == '\n' || is_op_char(c)) {
+            word_start = true;
+        } else if (c == '\'' || c == '"') {
+            quote = c;
+            word_start = false;
+        } else if (c == '\\') {
+            if (input[i + 1] == '\n') {
+                line_cont = true;
+                ++i;
+            } else if (input[i + 1] == '\0') {
+                line_cont = true;
+            } else {
+                ++i;
+                word_start = false;
+            }
+        } else {
+            word_start = false;
+        }
+    }
+
+    return line_cont || quote != '\0'; // если строка закончилась переносом \ или осталась незакрытая кавычка
+}
+
+// чтение интерактивной команды
+static char *read_interactive_command(char **line, size_t *line_capacity,
+                                      bool *eof_reached, int *error_code) {
+    char *buffer = NULL;
+    size_t length = 0;
+    size_t capacity = 0;
+    const char *prompt = "mysh> ";
+
+    *eof_reached = false;
+    *error_code = 0;
+
+    for (;;) {
+        if (fputs(prompt, stdout) == EOF || fflush(stdout) == EOF) {
+            fputs("mysh: output: failed to write prompt\n", stderr);
+            free(buffer);
+            *error_code = 1;
+            return NULL;
+        }
+
+        ssize_t bytes = read_line(line, line_capacity, stdin);
+        if (bytes < 0) {
+            if (feof(stdin)) {
+                putchar('\n');
+                *eof_reached = true;
+                return buffer;
+            }
+            int saved_errno = errno != 0 ? errno : EIO;
+            fprintf(stderr, "mysh: input: %s\n", strerror(saved_errno));
+            free(buffer);
+            *error_code = 1;
+            return NULL;
+        }
+
+        if (!append_chunk(&buffer, &length, &capacity, *line, (size_t)bytes)) {
+            fprintf(stderr, "mysh: input: %s\n", strerror(errno));
+            free(buffer);
+            *error_code = 1;
+            return NULL;
+        }
+
+        if (!needs_continuation(buffer)) {
+            return buffer;
+        }
+        prompt = "> ";
+    }
 }
 
 static void print_tokens(const token_list_t *tokens) {
@@ -114,6 +235,7 @@ static void print_tokens(const token_list_t *tokens) {
 
 typedef enum { MODE_NORMAL, MODE_TOKENS, MODE_AST } input_mode_t;
 
+// лексер -> парсер -> исполнитель и освобождение памяти
 static int process_input(const char *input, input_mode_t mode, shell_state_t *state) {
     token_list_t tokens;
     lexer_error_t lex_error;
@@ -157,6 +279,7 @@ static int process_input(const char *input, input_mode_t mode, shell_state_t *st
     return command_status;
 }
 
+// разбор аргументов запуска и выбор интерактивного или обычного режима
 int main(int argc, char **argv) {
     char *input = NULL;
     input_mode_t mode = MODE_NORMAL;
@@ -178,37 +301,25 @@ int main(int argc, char **argv) {
         input = argv[arg + 1];
     }
 
-    if (read_from_stdin && argc == 1 && isatty(STDIN_FILENO)) {
+        if (read_from_stdin && argc == 1 && isatty(STDIN_FILENO)) {
         char *line = NULL;
         size_t capacity = 0;
         shell_state_t state = {0};
 
         for (;;) {
-            if (fputs("mysh> ", stdout) == EOF ||
-                fflush(stdout) == EOF) {
-                fputs("mysh: output: failed to write prompt\n",
-                      stderr);
-                state.last_status = 1;
+            bool eof_reached = false;
+            int read_error = 0;
+            char *command = read_interactive_command(&line, &capacity,
+                                                     &eof_reached, &read_error);
+            if (read_error != 0) {
+                state.last_status = read_error;
                 break;
             }
-
-            ssize_t bytes = read_line(&line, &capacity, stdin);
-
-            if (bytes < 0) {
-                if (feof(stdin)) {
-                    putchar('\n');
-                } else {
-                    int saved_errno = errno != 0 ? errno : EIO;
-                    fprintf(stderr, "mysh: input: %s\n",
-                            strerror(saved_errno));
-                    state.last_status = 1;
-                }
-
-                break;
+            if (command != NULL) {
+                process_input(command, mode, &state);
+                free(command);
             }
-
-            process_input(line, mode, &state);
-            if (state.should_exit) {
+            if (eof_reached || state.should_exit) {
                 break;
             }
         }
