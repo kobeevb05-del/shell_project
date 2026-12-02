@@ -28,4 +28,22 @@ void jobs_remove(int id); // удалить 1 задание
 // освобождение таблицы
 void jobs_free_all(void);
 
+// обновляет состояние процесса pid по статусу waitpid (true, если pid найден)
+bool jobs_update_process(pid_t pid, int wait_status);
+
+// обновляет таблицу заданий
+void jobs_poll(void);
+
+// печатает уведомления перед приглашением и убирает завершившиеся задания
+void jobs_notify(void);
+
+// выводит список всех заданий (для команды jobs) и удаляет показанные Done
+int jobs_print_list(void);
+
+// переводит задание в Running и обновляет маркеры +\-
+void jobs_mark_running(int id);
+
+// проверяет, есть ли остановленные задания
+bool jobs_has_stopped(void);
+
 #endif

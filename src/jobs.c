@@ -281,3 +281,189 @@ void jobs_free_all(void)
     current_id = 0;
     previous_id = 0;
 }
+
+
+// достаёт обычный код выхода из числа, которое вернул waitpid
+static int decode_wait_status(int status)
+{
+    if (WIFEXITED(status)) {
+        return WEXITSTATUS(status);
+    }
+    if (WIFSIGNALED(status)) {
+        return 128 + WTERMSIG(status);
+    }
+    if (WIFSTOPPED(status)) {
+        return 128 + WSTOPSIG(status);
+    }
+    return 1;
+}
+
+// собирает общий статус задания по всем его процессам (идёт / на паузе / готово)
+static void recompute_job_state(job_t *job)
+{
+    bool any_running = false;
+    bool any_stopped = false;
+
+    for (size_t i = 0; i < job->proc_count; ++i) {
+        if (job->procs[i].exited) {
+            continue;
+        }
+        if (job->procs[i].stopped) {
+            any_stopped = true;
+        } else {
+            any_running = true;
+        }
+    }
+
+    if (any_running) {// хоть один процесс ещё крутится — всё задание в работе
+        job->state = JOB_RUNNING;
+    } else if (any_stopped) { // живых нет, но есть на паузе — ставим Stopped и даём +
+        if (job->state != JOB_STOPPED) {
+            job->notified = false;
+            promote_marker(job->id);
+        }
+        job->state = JOB_STOPPED;
+    } else {// все вышли — задание готово, запоминаем код последнего в цепочке
+        if (job->state != JOB_DONE) {
+            job->notified = false;
+        }
+        job->state = JOB_DONE;
+        if (job->proc_count > 0) {
+            job->last_status = job->procs[job->proc_count - 1].exit_code;
+        }
+    }
+}
+
+// обновляет статус одного процесса pid после waitpid
+bool jobs_update_process(pid_t pid, int wait_status)
+{
+    for (size_t i = 0; i < job_count; ++i) {
+        job_t *job = &jobs[i];
+        for (size_t j = 0; j < job->proc_count; ++j) {
+            if (job->procs[j].pid != pid) {
+                continue;
+            }
+            if (WIFEXITED(wait_status) || WIFSIGNALED(wait_status)) {
+                job->procs[j].exited = true;
+                job->procs[j].stopped = false;
+                job->procs[j].exit_code = decode_wait_status(wait_status);
+            } else if (WIFSTOPPED(wait_status)) {
+                job->procs[j].stopped = true;
+                job->procs[j].exit_code = decode_wait_status(wait_status);
+            } else if (WIFCONTINUED(wait_status)) {
+                job->procs[j].stopped = false;
+            }
+            recompute_job_state(job);
+            return true;
+        }
+    }
+    return false;
+}
+
+// опрашивает все завершившиеся, остановленные или продолженные процессы без ожидания
+void jobs_poll(void)
+{
+    for (;;) {
+        int status;
+        pid_t pid = waitpid(-1, &status, WNOHANG | WUNTRACED | WCONTINUED);
+        if (pid > 0) {
+            jobs_update_process(pid, status);
+            continue;
+        }
+        if (pid == -1 && errno == EINTR) {
+            continue;
+        }
+        break;
+    }
+}
+
+static char marker_for(int id)
+{
+    if (id == current_id) {
+        return '+';
+    }
+    if (id == previous_id) {
+        return '-';
+    }
+    return ' ';
+}
+
+// переводит статус в слово для печати
+static const char *state_name(job_state_t state)
+{
+    switch (state) {
+    case JOB_RUNNING: return "Running";
+    case JOB_STOPPED: return "Stopped";
+    case JOB_DONE:    return "Done";
+    }
+    return "Unknown";
+}
+
+// выводит строчку про задание в формате [1]+ Running
+static void print_job_line(const job_t *job)
+{
+    const char *suffix = job->state == JOB_RUNNING ? " &" : "";
+    dprintf(STDOUT_FILENO, "[%d]%c  %-24s%s%s\n",
+            job->id, marker_for(job->id), state_name(job->state),
+            job->command, suffix);
+}
+
+// перед новым приглашением сообщает о сменивших статус и подчищает Done
+void jobs_notify(void)
+{
+    jobs_poll();
+    for (size_t i = 0; i < job_count; ) {
+        if (jobs[i].state != JOB_RUNNING && !jobs[i].notified) {
+            print_job_line(&jobs[i]);
+            jobs[i].notified = true;
+        }
+        if (jobs[i].state == JOB_DONE) {
+            jobs_remove(jobs[i].id);
+        } else {
+            ++i;
+        }
+    }
+}
+
+// выводит весь список заданий для jobs и удаляет уже завершённые
+int jobs_print_list(void)
+{
+    jobs_poll();
+    for (size_t i = 0; i < job_count; ) {
+        print_job_line(&jobs[i]);
+        jobs[i].notified = true;
+        if (jobs[i].state == JOB_DONE) {
+            jobs_remove(jobs[i].id);
+        } else {
+            ++i;
+        }
+    }
+    return 0;
+}
+
+// // помечает задание как снова работающее при запуске через fg или bg
+void jobs_mark_running(int id)
+{
+    job_t *job = find_job(id);
+    if (job == NULL) {
+        return;
+    }
+    for (size_t i = 0; i < job->proc_count; ++i) {
+        job->procs[i].stopped = false;
+    }
+    job->state = JOB_RUNNING;
+    job->notified = true;
+    promote_marker(id);
+}
+
+// проверяет, остались ли остановленные задания
+bool jobs_has_stopped(void)
+{
+    jobs_poll();
+    for (size_t i = 0; i < job_count; ++i) {
+        if (jobs[i].state == JOB_STOPPED) {
+            return true;
+        }
+    }
+    return false;
+}
