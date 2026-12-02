@@ -441,7 +441,7 @@ int jobs_print_list(void)
     return 0;
 }
 
-// // помечает задание как снова работающее при запуске через fg или bg
+// помечает задание как снова работающее при запуске через fg или bg
 void jobs_mark_running(int id)
 {
     job_t *job = find_job(id);
@@ -466,4 +466,178 @@ bool jobs_has_stopped(void)
         }
     }
     return false;
+}
+
+
+// ждёт задание на переднем плане 
+// (если остановили через Ctrl-Z, оставляет в таблице)
+int jobs_wait_foreground(int id)
+{
+    job_t *job = find_job(id);
+    if (job == NULL) {
+        return 0;
+    }
+
+    pid_t pgid = job->pgid;
+    while ((job = find_job(id)) != NULL && job->state == JOB_RUNNING) {
+        int status;
+        pid_t pid = waitpid(-pgid, &status, WUNTRACED);
+        if (pid == -1 && errno == EINTR) {
+            continue;
+        }
+        if (pid == -1) {
+            if (errno == ECHILD) {
+                break;
+            }
+            fprintf(stderr, "mysh: waitpid: %s\n", strerror(errno));
+            jobs_remove(id);
+            return 1;
+        }
+        jobs_update_process(pid, status);
+    }
+
+    job = find_job(id);
+    if (job == NULL) {
+        return 0;
+    }
+    int code = job->last_status;
+    if (job->state == JOB_STOPPED) {
+        dprintf(STDOUT_FILENO, "\n");
+        print_job_line(job);
+        job->notified = true;
+        return code;
+    }
+
+    jobs_remove(id);
+    return code;
+}
+
+// ждёт все активные фоновые задания (команда wait без аргументов)
+int jobs_wait_all(void)
+{
+    jobs_poll();
+    for (;;) {
+        bool has_running = false;
+        for (size_t i = 0; i < job_count; ++i) {
+            if (jobs[i].state == JOB_RUNNING) {
+                has_running = true;
+                break;
+            }
+        }
+        if (!has_running) {
+            break;
+        }
+
+        int status;
+        pid_t pid = waitpid(-1, &status, 0);
+        if (pid == -1 && errno == EINTR) {
+            continue;
+        }
+        if (pid == -1) {
+            if (errno == ECHILD) {
+                break;
+            }
+            fprintf(stderr, "mysh: wait: %s\n", strerror(errno));
+            return 1;
+        }
+        jobs_update_process(pid, status);
+    }
+
+    for (size_t i = 0; i < job_count; ) {
+        if (jobs[i].state == JOB_DONE) {
+            jobs_remove(jobs[i].id);
+        } else {
+            ++i;
+        }
+    }
+    return 0;
+}
+
+// ждёт задание по "%..." или процесс по PID (wait с аргументом)
+int jobs_wait_target(const char *arg)
+{
+    jobs_poll();
+
+    if (arg[0] == '%') { // ждём группу по номеру задания
+        int id = jobs_resolve(arg);
+        if (id < 0) {
+            fprintf(stderr, "mysh: wait: %s: no such job\n", arg);
+            return 127;
+        }
+        job_t *job = find_job(id);
+        while (job != NULL && job->state == JOB_RUNNING) {// -pgid ждёт всю группу
+            int status;
+            pid_t pid = waitpid(-job->pgid, &status, WUNTRACED);
+            if (pid == -1 && errno == EINTR) {
+                continue;
+            }
+            if (pid == -1) {
+                break;
+            }
+            jobs_update_process(pid, status);
+            job = find_job(id);
+        }
+        if (job == NULL) {
+            return 0;
+        }
+        int code = job->last_status;
+        if (job->state == JOB_DONE) {// паузу оставляем, Done удаляем
+            jobs_remove(id);
+        }
+        return code;
+    }
+
+    // иначе это должен быть числовой PID
+    char *end = NULL;
+    errno = 0;
+    long long val = strtoll(arg, &end, 10);
+    if (arg[0] == '\0' || *end != '\0' || errno == ERANGE || val <= 0) {
+        fprintf(stderr, "mysh: wait: %s: not a pid or valid job spec\n", arg);
+        return 2;
+    }
+
+    pid_t target_pid = (pid_t)val;
+    int last_code = 127;
+    for (size_t i = 0; i < job_count; ++i) {// ищем PID в своей таблице
+        for (size_t j = 0; j < jobs[i].proc_count; ++j) {
+            if (jobs[i].procs[j].pid != target_pid) {
+                continue;
+            }
+            int job_id = jobs[i].id;
+            while (!jobs[i].procs[j].exited && !jobs[i].procs[j].stopped) {
+                int status;
+                pid_t got = waitpid(target_pid, &status, WUNTRACED);
+                if (got == -1 && errno == EINTR) {
+                    continue;
+                }
+                if (got == -1) {
+                    break;
+                }
+                jobs_update_process(got, status);
+                job_t *cur = find_job(job_id);// обновляем индекс на случай сдвига
+                if (cur == NULL) {
+                    return last_code;
+                }
+                i = (size_t)(cur - jobs);
+            }
+            last_code = jobs[i].procs[j].exit_code;
+            if (jobs[i].state == JOB_DONE) {
+                jobs_remove(job_id);
+            }
+            return last_code;
+        }
+    }
+
+    for (;;) { // если target_pid не нашёлся в таблице jobs
+        int status;
+        pid_t got = waitpid(target_pid, &status, 0);
+        if (got == -1 && errno == EINTR) {
+            continue;
+        }
+        if (got == -1) {
+            fprintf(stderr, "mysh: wait: pid %lld is not a child of this shell\n", val);
+            return 127;
+        }
+        return decode_wait_status(status);
+    }
 }
