@@ -52,24 +52,28 @@ static void skip_newlines(parser_t *parser)
 static bool is_redirection(token_type_t type)
 {
     return type == TOKEN_REDIR_IN || type == TOKEN_REDIR_OUT ||
-           type == TOKEN_REDIR_APP;
+           type == TOKEN_REDIR_APP || type == TOKEN_REDIR_RW ||
+           type == TOKEN_REDIR_ALL || type == TOKEN_REDIR_ALL_APP;
 }
 
 /* Вызывается на операторе перенаправления. Следующее слово — имя файла. */
 static bool parse_redirection(parser_t *parser, ast_node_t *node)
 {
     ast_redir_type_t type = AST_REDIR_OUT;
-    if (parser->current->type == TOKEN_REDIR_IN) {
-        type = AST_REDIR_IN;
-    } else if (parser->current->type == TOKEN_REDIR_APP) {
-        type = AST_REDIR_APPEND;
+    switch (parser->current->type) {
+    case TOKEN_REDIR_IN:      type = AST_REDIR_IN;      break;
+    case TOKEN_REDIR_APP:     type = AST_REDIR_APPEND;  break;
+    case TOKEN_REDIR_RW:      type = AST_REDIR_RW;      break;
+    case TOKEN_REDIR_ALL:     type = AST_REDIR_ALL;     break;
+    case TOKEN_REDIR_ALL_APP: type = AST_REDIR_ALL_APP; break;
+    default: break;
     }
     ++parser->current;
     if (parser->current->type != TOKEN_WORD) {
         parser_set_error(parser, "expected filename after redirection");
         return false;
     }
-        if (!ast_node_add_redirection(node, type, parser->current->lexeme)) {
+    if (!ast_node_add_redirection(node, type, parser->current->lexeme)) {
         parser_set_error(parser, "out of memory");
         return false;
     }
@@ -170,7 +174,7 @@ static bool parser_expect(parser_t *parser, token_type_t expected,
     return false;
 }
 
-    static ast_node_t *parse_subshell(parser_t *parser){
+static ast_node_t *parse_subshell(parser_t *parser) {
     if (parser->subshell_depth == MAX_SUBSHELL_DEPTH) {
         parser_set_error(parser, "subshell nesting limit exceeded");
         return NULL;
@@ -215,13 +219,21 @@ static ast_node_t *parse_command(parser_t *parser)
 
     return parse_simple(parser);
 }
-static ast_node_t *parse_pipeline(parser_t *parser){
 
- ast_node_t *left = parse_command(parser);
+static ast_node_t *parse_pipeline(parser_t *parser)
+{
+    ast_node_t *left = parse_command(parser);
 
-    while (left != NULL && parser_match(parser, TOKEN_PIPE)) {
-       ast_node_t *right = parse_command(parser);
-        left = join_nodes(parser, AST_PIPE, left, right); 
+    while (left != NULL && (parser->current->type == TOKEN_PIPE ||
+                            parser->current->type == TOKEN_PIPE_ERR)) {
+        bool pipe_stderr = parser->current->type == TOKEN_PIPE_ERR;
+        ++parser->current;
+        skip_newlines(parser); // после | и |& разрешён перенос строки
+        ast_node_t *right = parse_command(parser);
+        left = join_nodes(parser, AST_PIPE, left, right);
+        if (left != NULL) {
+            left->data.binary.pipe_stderr = pipe_stderr;
+        }
     }
 
     return left;
@@ -234,6 +246,7 @@ static ast_node_t *parse_and_or(parser_t *parser)
                             parser->current->type == TOKEN_OR)) {
         ast_type_t type = parser->current->type == TOKEN_AND ? AST_AND : AST_OR;
         ++parser->current;
+        skip_newlines(parser); // после && и || разрешён перенос строки
         left = join_nodes(parser, type, left, parse_pipeline(parser));
     }
     return left;
@@ -251,7 +264,7 @@ static ast_node_t *parse_list(parser_t *parser)
         }
         list = (list == NULL) ? item : join_nodes(parser, AST_SEQUENCE, list, item);
         if (list == NULL) {
-        return NULL;
+            return NULL;
         }
         if (separator != TOKEN_SEQ && separator != TOKEN_BG &&
             separator != TOKEN_NEWLINE) {

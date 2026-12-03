@@ -50,7 +50,7 @@ static void format_ast_to_stream(FILE *out, const ast_node_t *node)
         break;
     case AST_PIPE:
         format_ast_to_stream(out, node->data.binary.left);
-        fputs(" | ", out);
+        fputs(node->data.binary.pipe_stderr ? " |& " : " | ", out);
         format_ast_to_stream(out, node->data.binary.right);
         break;
     case AST_AND:
@@ -79,13 +79,8 @@ static void format_ast_to_stream(FILE *out, const ast_node_t *node)
         break;
     }
 
-    static const char *const ops[] = {
-        [AST_REDIR_IN] = "<",
-        [AST_REDIR_OUT] = ">",
-        [AST_REDIR_APPEND] = ">>"
-    };
     for (size_t i = 0; i < node->redirection_count; ++i) {
-        fprintf(out, " %s %s", ops[node->redirections[i].type],
+        fprintf(out, " %s %s", ast_redir_symbol(node->redirections[i].type),
                 node->redirections[i].path);
     }
 }

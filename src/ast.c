@@ -165,6 +165,16 @@ static void indent(FILE *output, size_t depth)
     }
 }
 
+const char *ast_redir_symbol(ast_redir_type_t type)
+{
+    static const char *const operators[] = {
+        [AST_REDIR_IN] = "<", [AST_REDIR_OUT] = ">", [AST_REDIR_APPEND] = ">>",
+        [AST_REDIR_RW] = "<>", [AST_REDIR_ALL] = "&>", [AST_REDIR_ALL_APP] = "&>>"
+    };
+    return (size_t)type < sizeof(operators) / sizeof(operators[0])
+               ? operators[type] : "?";
+}
+
 static void print_node(FILE *output, const ast_node_t *node, size_t depth)
 {
     static const char *const names[] = {
@@ -172,12 +182,10 @@ static void print_node(FILE *output, const ast_node_t *node, size_t depth)
         [AST_OR] = "OR", [AST_SEQUENCE] = "SEQUENCE",
         [AST_BACKGROUND] = "BACKGROUND", [AST_SUBSHELL] = "SUBSHELL"
     };
-    static const char *const operators[] = {
-        [AST_REDIR_IN] = "<", [AST_REDIR_OUT] = ">", [AST_REDIR_APPEND] = ">>"
-    };
 
     indent(output, depth);
-    fputs(names[node->type], output);
+    fputs(node->type == AST_PIPE && node->data.binary.pipe_stderr
+              ? "PIPE_ERR" : names[node->type], output);
     if (node->type == AST_SIMPLE) {
         const ast_simple_t *command = node->data.simple;
         for (size_t i = 0; i < command->argc; ++i) {
@@ -205,7 +213,7 @@ static void print_node(FILE *output, const ast_node_t *node, size_t depth)
     for (size_t i = 0; i < node->redirection_count; ++i) {
         const ast_redirection_t *redir = &node->redirections[i];
         indent(output, depth + 1);
-        fprintf(output, "REDIR %s ", operators[redir->type]);
+        fprintf(output, "REDIR %s ", ast_redir_symbol(redir->type));
         ast_print_quoted(output, redir->path);
         fputc('\n', output);
     }

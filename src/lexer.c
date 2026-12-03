@@ -47,8 +47,8 @@ void token_list_free(token_list_t *list) {
     for (size_t i = 0; i < list->count; ++i) {
         free(list->tokens[i].lexeme);
     }
-        free(list->tokens);
-        token_list_init(list);
+    free(list->tokens);
+    token_list_init(list);
 }
 
 static void set_error(lexer_error_t *error, size_t position, const char *message) {
@@ -60,16 +60,31 @@ static bool is_operator(char c) {
            c == '<' || c == '>';
 }
 
-static token_type_t operator_type(char c, char next, size_t *width) {
-    *width = c == next && (c == '|' || c == '&' || c == '>') ? 2 : 1;
+// определяет тип оператора с учётом максимального совпадения (до 3 символов: &>>)
+static token_type_t operator_type(char c, char next, char next2, size_t *width) {
+    *width = 1;
     switch (c) {
-    case '|': return *width == 2 ? TOKEN_OR : TOKEN_PIPE;
-    case '&': return *width == 2 ? TOKEN_AND : TOKEN_BG;
-    case '>': return *width == 2 ? TOKEN_REDIR_APP : TOKEN_REDIR_OUT;
+    case '|':
+        if (next == '|') { *width = 2; return TOKEN_OR; }
+        if (next == '&') { *width = 2; return TOKEN_PIPE_ERR; }
+        return TOKEN_PIPE;
+    case '&':
+        if (next == '&') { *width = 2; return TOKEN_AND; }
+        if (next == '>') {
+            if (next2 == '>') { *width = 3; return TOKEN_REDIR_ALL_APP; }
+            *width = 2;
+            return TOKEN_REDIR_ALL;
+        }
+        return TOKEN_BG;
+    case '>':
+        if (next == '>') { *width = 2; return TOKEN_REDIR_APP; }
+        return TOKEN_REDIR_OUT;
+    case '<':
+        if (next == '>') { *width = 2; return TOKEN_REDIR_RW; }
+        return TOKEN_REDIR_IN;
     case ';': return TOKEN_SEQ;
     case '(': return TOKEN_LPAREN;
     case ')': return TOKEN_RPAREN;
-    case '<': return TOKEN_REDIR_IN;
     default: return TOKEN_EOF;
     }
 }
@@ -187,17 +202,18 @@ bool lexer_tokenize(const char *input, token_list_t *list, lexer_error_t *error)
             size_t next = i + 1, width;
             /* Учитываем продолжения строки между символами одного оператора. */
             while (input[next] == '\\' && input[next + 1] == '\n') next += 2;
-            if (input[i] == '&' && input[next] == '>') {
-                set_error(error, i + 1, "combined output redirection is not supported");
-                goto error;
-            }
-            type = operator_type(input[i], input[next], &width);
+            size_t next2 = input[next] != '\0' ? next + 1 : next;
+            while (input[next2] == '\\' && input[next2 + 1] == '\n') next2 += 2;
+            type = operator_type(input[i], input[next], input[next2], &width);
             lexeme = malloc(width + 1);
             if (lexeme == NULL) goto memory_error;
             lexeme[0] = input[i];
-            if (width == 2) lexeme[1] = input[next];
+            if (width >= 2) lexeme[1] = input[next];
+            if (width == 3) lexeme[2] = input[next2];
             lexeme[width] = '\0';
-            i = width == 2 ? next + 1 : i + 1;
+            if (width == 3) i = next2 + 1;
+            else if (width == 2) i = next + 1;
+            else i = i + 1;
         } else {
             type = TOKEN_WORD;
             lexeme = read_word(input, &i, error);
@@ -222,6 +238,7 @@ const char *token_type_name(token_type_t type) {
     switch (type) {
     case TOKEN_WORD: return "WORD";
     case TOKEN_PIPE: return "PIPE";
+    case TOKEN_PIPE_ERR: return "PIPE_ERR";
     case TOKEN_AND: return "AND";
     case TOKEN_OR: return "OR";
     case TOKEN_BG: return "BACKGROUND";
@@ -229,6 +246,9 @@ const char *token_type_name(token_type_t type) {
     case TOKEN_REDIR_IN: return "REDIR_IN";
     case TOKEN_REDIR_OUT: return "REDIR_OUT";
     case TOKEN_REDIR_APP: return "REDIR_APPEND";
+    case TOKEN_REDIR_RW: return "REDIR_RW";
+    case TOKEN_REDIR_ALL: return "REDIR_ALL";
+    case TOKEN_REDIR_ALL_APP: return "REDIR_ALL_APPEND";
     case TOKEN_LPAREN: return "LPAREN";
     case TOKEN_RPAREN: return "RPAREN";
     case TOKEN_NEWLINE: return "NEWLINE";

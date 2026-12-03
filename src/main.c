@@ -301,7 +301,7 @@ int main(int argc, char **argv) {
         input = argv[arg + 1];
     }
 
-        if (read_from_stdin && argc == 1 && isatty(STDIN_FILENO)) {
+    if (read_from_stdin && argc == 1 && isatty(STDIN_FILENO)) {
         char *line = NULL;
         size_t capacity = 0;
         shell_state_t state = {0};

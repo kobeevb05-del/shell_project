@@ -8,8 +8,8 @@
 typedef enum {
     AST_SIMPLE,     // простая команда: имя, аргументы и перенаправления
                     // echo hi > out
-    AST_PIPE,       // Конвейер: соединяет левую и правую команды через |
-                    // echo hi | cat
+    AST_PIPE,       // Конвейер: соединяет левую и правую команды через | или |&
+
     AST_AND,        // &&: правую часть выполняют при успехе левой
                     // mkdir dir && cd dir
     AST_OR,         // ||: правую часть выполняют при ошибке левой
@@ -25,7 +25,10 @@ typedef enum {
 typedef enum {
     AST_REDIR_IN,
     AST_REDIR_OUT,
-    AST_REDIR_APPEND
+    AST_REDIR_APPEND,
+    AST_REDIR_RW,
+    AST_REDIR_ALL,
+    AST_REDIR_ALL_APP
 } ast_redir_type_t;
 
 typedef struct {
@@ -48,6 +51,7 @@ typedef struct ast_node {
         struct {
             struct ast_node *left;
             struct ast_node *right;
+            bool pipe_stderr;
         } binary;
         struct ast_node *child;
     } data;
@@ -64,6 +68,7 @@ bool ast_node_add_redirection(ast_node_t *node, ast_redir_type_t type, const cha
 void ast_simple_free(ast_simple_t *command);
 void ast_node_free(ast_node_t *node);
 
+const char *ast_redir_symbol(ast_redir_type_t type);
 void ast_print_quoted(FILE *output, const char *text);
 void ast_simple_print(FILE *output, const ast_simple_t *command);
 void ast_node_print(FILE *output, const ast_node_t *node);
