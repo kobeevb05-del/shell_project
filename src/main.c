@@ -102,11 +102,62 @@ static bool is_op_char(char c) {
            c == '<' || c == '>';
 }
 
+// пропускает экранированные переносы строки вида \ + \n между символами оператора
+static size_t skip_line_cont(const char *input, size_t index) {
+    while (input[index] == '\\' && input[index + 1] == '\n') {
+        index += 2;
+    }
+    return index;
+}
+
+// обновляет счётчик скобок и сообщает, ждёт ли оператор правую часть после \n
+static bool consume_operator(const char *input, size_t *index, int *paren_depth) {
+    char c = input[*index];
+    if (c == '(') {
+        ++(*paren_depth);
+        return false;
+    }
+    if (c == ')') {
+        if (*paren_depth > 0) {
+            --(*paren_depth);
+        }
+        return false;
+    }
+    if (c == '|') {
+        size_t next = skip_line_cont(input, *index + 1);
+        if (input[next] == '|' || input[next] == '&') {
+            *index = next;
+        }
+        return true;
+    }
+    if (c == '&') {
+        size_t next = skip_line_cont(input, *index + 1);
+        if (input[next] == '&') {
+            *index = next;
+            return true;
+        }
+        if (input[next] == '>') {
+            size_t next2 = skip_line_cont(input, next + 1);
+            *index = input[next2] == '>' ? next2 : next;
+        }
+        return false;
+    }
+    if (c == '<' || c == '>') {
+        size_t next = skip_line_cont(input, *index + 1);
+        if (input[next] == '>') {
+            *index = next;
+        }
+    }
+    return false;
+}
+
 // проверяет, закончилась ли команда
 static bool needs_continuation(const char *input) {
     char quote = '\0';
     bool word_start = true;
     bool line_cont = false;
+    bool pending_op = false; // ждём команду после |, |&, && или ||
+    int paren_depth = 0;     // сколько '(' ещё не закрыто
 
     for (size_t i = 0; input[i] != '\0'; ++i) {
         char c = input[i];
@@ -146,11 +197,21 @@ static bool needs_continuation(const char *input) {
             continue;
         }
 
-        if (c == ' ' || c == '\t' || c == '\n' || is_op_char(c)) {
+        if (c == ' ' || c == '\t' || c == '\n') {
             word_start = true;
-        } else if (c == '\'' || c == '"') {
+            continue;
+        }
+
+        if (is_op_char(c)) {
+            word_start = true;
+            pending_op = consume_operator(input, &i, &paren_depth);
+            continue;
+        }
+
+        if (c == '\'' || c == '"') {
             quote = c;
             word_start = false;
+            pending_op = false;
         } else if (c == '\\') {
             if (input[i + 1] == '\n') {
                 line_cont = true;
@@ -160,13 +221,15 @@ static bool needs_continuation(const char *input) {
             } else {
                 ++i;
                 word_start = false;
+                pending_op = false;
             }
         } else {
             word_start = false;
+            pending_op = false;
         }
     }
 
-    return line_cont || quote != '\0'; // если строка закончилась переносом \ или осталась незакрытая кавычка
+    return line_cont || quote != '\0' || paren_depth > 0 || pending_op; // ждём \, кавычку, ')' или правую часть | / |& / && / ||
 }
 
 // чтение интерактивной команды

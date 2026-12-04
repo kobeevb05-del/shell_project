@@ -30,7 +30,6 @@ static void reap_background(int sig)
     errno = saved_errno;
 }
 
-// SIGCHLD для автоматического удаления фоновых процессов
 int signals_init_background(void)
 {
     struct sigaction action = {0};
@@ -43,7 +42,6 @@ int signals_init_background(void)
     return 0;
 }
 
-// временно блокирует SIGCHLD, чтобы не перехватить статус нефоновой команды
 int signals_block_chld(sigset_t *old_mask)
 {
     sigset_t chld_mask;
@@ -55,7 +53,6 @@ int signals_block_chld(sigset_t *old_mask)
     return 0;
 }
 
-// возврат маски
 int signals_restore_mask(const sigset_t *old_mask)
 {
     if (sigprocmask(SIG_SETMASK, old_mask, NULL) == -1) {

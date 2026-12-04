@@ -126,7 +126,7 @@ static int run_builtin_in_parent(const ast_node_t *node, shell_state_t *state)
         return call_builtin(node->data.simple, state);
     }
 
-    int saved[2];
+    int saved[3];
     if (redir_save_std(node, saved) != 0) {
         return 1;
     }
@@ -143,10 +143,13 @@ static int run_builtin_in_parent(const ast_node_t *node, shell_state_t *state)
 
 static int run_node(const ast_node_t *node, shell_state_t *state);
 
-// настройка перенаправлений в ребенке, запуск подоболочки или команды
-static void run_child_stage(const ast_node_t *node, const shell_state_t *state)
+// настраивает потоки команды (и |& при необходимости), затем запускает её
+static void run_child_stage(const ast_node_t *node, bool pipe_stderr, const shell_state_t *state)
 {
     if (redir_apply(node) != 0) {
+        _exit(1);
+    }// для |& гоним ошибки туда же, куда уже направлен обычный вывод
+    if (pipe_stderr && redir_dup2(STDOUT_FILENO, STDERR_FILENO) != 0) {
         _exit(1);
     }
     if (node->type == AST_SUBSHELL) {
@@ -217,16 +220,19 @@ static int run_pipeline(const ast_node_t *node, bool background, const shell_sta
         ++count;
     }
 
-    const ast_node_t **stages = calloc(count, sizeof(*stages));
+        const ast_node_t **stages = calloc(count, sizeof(*stages));
+    bool *pipe_errs = calloc(count, sizeof(*pipe_errs));
     pid_t *pids = calloc(count, sizeof(*pids));
-    if (stages == NULL || pids == NULL) {
+    if (stages == NULL || pipe_errs == NULL || pids == NULL) {
         free(stages);
+        free(pipe_errs);
         free(pids);
         return print_errno("calloc");
     }
 
     for (size_t i = count - 1; i > 0; --i) {
         stages[i] = node->data.binary.right;
+        pipe_errs[i - 1] = node->data.binary.pipe_stderr;
         node = node->data.binary.left;
     }
     stages[0] = node;
@@ -234,6 +240,7 @@ static int run_pipeline(const ast_node_t *node, bool background, const shell_sta
     sigset_t old_mask;
     if (signals_block_chld(&old_mask) != 0) { // блок SIGCHLD
         free(stages);
+        free(pipe_errs);
         free(pids);
         return 1;
     }
@@ -276,7 +283,7 @@ static int run_pipeline(const ast_node_t *node, bool background, const shell_sta
                     _exit(print_errno("close"));
                 }
             }
-            run_child_stage(stages[i], state);
+            run_child_stage(stages[i], pipe_errs[i], state);
         }
 
         if (pid == -1) {
@@ -322,6 +329,7 @@ static int run_pipeline(const ast_node_t *node, bool background, const shell_sta
         result = 1;
     }
     free(stages);
+    free(pipe_errs);
     free(pids);
     return result;
 }
