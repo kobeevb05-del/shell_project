@@ -1,6 +1,6 @@
 CC = gcc
 CFLAGS = -Wall -Wextra -std=c23 -D_POSIX_C_SOURCE=200809L
-TARGET = myshell
+TARGET = mysh
 SOURCES = src/main.c src/lexer.c src/ast.c src/parser.c src/executor.c
 HEADERS = src/token.h src/lexer.h src/ast.h src/parser.h src/executor.h
 SOURCES += src/comm.c
@@ -24,4 +24,4 @@ test: $(TARGET)
 	sh tests/test.sh ./$(TARGET)
 
 clean:
-	rm -f $(TARGET) myshell_dbg
+	rm -f $(TARGET) myshell myshell_dbg mysh_dbg

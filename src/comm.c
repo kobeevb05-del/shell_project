@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 int comm_cd(const ast_simple_t *command)
@@ -139,6 +140,7 @@ int comm_help(const ast_simple_t *command)
                 "  pwd              print the current working directory\n"
                 "  echo [-n] [args] print arguments\n"
                 "  help             show this help message\n"
+                "  umask [mask]     display or set file mode creation mask\n"
                 "  exit [code]      exit the shell\n") < 0) {
         perror("mysh: help");
         return 1;
@@ -168,4 +170,40 @@ int comm_exit(const ast_simple_t *command, int last_status, bool *should_exit)
     }
 
     return (int)((unsigned long long)value & 0xFFU);
+}
+
+int comm_umask(const ast_simple_t *command)
+{
+    if (command->argc > 2) {
+        fputs("mysh: umask: too many arguments\n", stderr);
+        return 1;
+    }
+
+    if (command->argc == 1) {
+        // umask сразу перезаписывает маску, поэтому возвращаем старую
+        mode_t current = umask(0);
+        umask(current);
+        if (dprintf(STDOUT_FILENO, "%04o\n", (unsigned int)current) < 0) {
+            perror("mysh: umask");
+            return 1;
+        }
+        return 0;
+    }
+
+    const char *arg = command->argv[1];
+    if ((unsigned char)arg[0] < '0' || (unsigned char)arg[0] > '7') {
+        fprintf(stderr, "mysh: umask: %s: octal number out of range\n", arg);
+        return 1;
+    }
+
+    char *end = NULL;
+    errno = 0;
+    long val = strtol(arg, &end, 8);
+    if (*end != '\0' || errno == ERANGE || val < 0 || val > 0777) {
+        fprintf(stderr, "mysh: umask: %s: octal number out of range\n", arg);
+        return 1;
+    }
+
+    umask((mode_t)val);
+    return 0;
 }

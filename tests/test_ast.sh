@@ -2,7 +2,7 @@
 # В каждом примере отступ показывает, какому узлу принадлежит следующая строка.
 set -eu
 
-program=${1:-./myshell}
+program=${1:-./mysh}
 tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/myshell-ast.XXXXXX")
 trap 'rm -rf "$tmpdir"' 0
 trap 'exit 1' HUP INT TERM
@@ -148,8 +148,26 @@ check_syntax_error 'ok
 bad |' 9
 
 check_error lexer 8 --dump-ast -c 'echo a 2>f'
-check_error lexer 8 --dump-ast -c 'echo x &>f next'
 check_error lexer 1 --dump-ast -c '{fd}>f cmd'
+
+check_ast 'a <> in |& b &> out &>> log' <<'TREE'
+PIPE_ERR
+  SIMPLE "a"
+    REDIR <> "in"
+  SIMPLE "b"
+    REDIR &> "out"
+    REDIR &>> "log"
+TREE
+
+check_ast 'a |
+b &&
+c' <<'TREE'
+AND
+  PIPE
+    SIMPLE "a"
+    SIMPLE "b"
+  SIMPLE "c"
+TREE
 
 # Обычный -c выполняет внешнюю команду и печатает её вывод.
 printf 'hi\n' >"$tmpdir/expected"

@@ -2,7 +2,7 @@
 # Проверяем весь поток токенов, позиции и диагностику лексера.
 set -eu
 
-program=${1:-./myshell}
+program=${1:-./mysh}
 tmp=$(mktemp "${TMPDIR:-/tmp}/myshell-test.XXXXXX")
 trap 'rm -f "$tmp" "$tmp.actual"' 0
 trap 'exit 1' HUP INT TERM
@@ -95,6 +95,15 @@ check_tokens '| & ; && || ( ) < > >>' <<'TOKENS'
 19: REDIR_OUT ">"
 21: REDIR_APPEND ">>"
 23: EOF
+TOKENS
+
+# new operators from TZ v1.0
+check_tokens '|& <> &> &>>' <<'TOKENS'
+1: PIPE_ERR "|&"
+4: REDIR_RW "<>"
+7: REDIR_ALL "&>"
+10: REDIR_ALL_APPEND "&>>"
+13: EOF
 TOKENS
 
 # Отладка лексера работает даже для синтаксически незавершённой строки.

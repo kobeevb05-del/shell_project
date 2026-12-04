@@ -2,6 +2,7 @@
 #include "comm.h"
 #include "redir.h"
 #include "signals.h"
+#include <signal.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -89,7 +90,7 @@ static int exec_from_path(const ast_simple_t *command)
 
 typedef int (*builtin_fn)(const ast_simple_t *);
 
-// проверка на встроенную команду (кроме exit, которой нужно состояние оболочки)
+// проверка на встроенную команду (кроме exit)
 static builtin_fn find_builtin(const char *name)
 {
     if (strcmp(name, "cd") == 0) {
@@ -103,6 +104,9 @@ static builtin_fn find_builtin(const char *name)
     }
     if (strcmp(name, "help") == 0) {
         return comm_help;
+    }
+    if (strcmp(name, "umask") == 0) {
+        return comm_umask;
     }
     return NULL;
 }
@@ -170,7 +174,7 @@ static void run_child_stage(const ast_node_t *node, bool pipe_stderr, const shel
         exec_from_path(command);
     }
 
-    int code = errno == ENOENT ? 127 : 126;
+    int code = (errno == ENOENT || errno == ENOTDIR) ? 127 : 126;
     print_errno(command->argv[0]);
     _exit(code);
 }

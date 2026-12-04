@@ -232,19 +232,50 @@ static bool needs_continuation(const char *input) {
     return line_cont || quote != '\0' || paren_depth > 0 || pending_op; // ждём \, кавычку, ')' или правую часть | / |& / && / ||
 }
 
+// выводит приглашение (<текущий_каталог>$  или > ) в stderr по ТЗ
+static bool print_prompt(bool continuation) {
+    if (continuation) {
+        return fputs("> ", stderr) != EOF && fflush(stderr) != EOF;
+    }
+
+    size_t cap = 256;
+    char *cwd = malloc(cap);
+    while (cwd != NULL) {
+        if (getcwd(cwd, cap) != NULL) {
+            bool ok = fprintf(stderr, "%s$ ", cwd) >= 0 && fflush(stderr) != EOF;
+            free(cwd);
+            return ok;
+        }
+        if (errno == EINTR) {
+            continue;
+        }
+        if (errno != ERANGE || cap > SIZE_MAX / 2) {
+            break;
+        }
+        cap *= 2;
+        char *grown = realloc(cwd, cap);
+        if (grown == NULL) {
+            break;
+        }
+        cwd = grown;
+    }
+    free(cwd);
+    return fputs("?$ ", stderr) != EOF && fflush(stderr) != EOF;
+}
+
 // чтение интерактивной команды
 static char *read_interactive_command(char **line, size_t *line_capacity,
                                       bool *eof_reached, int *error_code) {
     char *buffer = NULL;
     size_t length = 0;
     size_t capacity = 0;
-    const char *prompt = "mysh> ";
+    bool continuation = false;
 
     *eof_reached = false;
     *error_code = 0;
 
     for (;;) {
-        if (fputs(prompt, stdout) == EOF || fflush(stdout) == EOF) {
+        if (!print_prompt(continuation)) {
             fputs("mysh: output: failed to write prompt\n", stderr);
             free(buffer);
             *error_code = 1;
@@ -254,7 +285,7 @@ static char *read_interactive_command(char **line, size_t *line_capacity,
         ssize_t bytes = read_line(line, line_capacity, stdin);
         if (bytes < 0) {
             if (feof(stdin)) {
-                putchar('\n');
+                fputc('\n', stderr);
                 *eof_reached = true;
                 return buffer;
             }
@@ -275,7 +306,7 @@ static char *read_interactive_command(char **line, size_t *line_capacity,
         if (!needs_continuation(buffer)) {
             return buffer;
         }
-        prompt = "> ";
+        continuation = true;
     }
 }
 
