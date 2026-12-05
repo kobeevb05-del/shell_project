@@ -140,6 +140,7 @@ int comm_help(const ast_simple_t *command)
                 "  pwd              print the current working directory\n"
                 "  echo [-n] [args] print arguments\n"
                 "  help             show this help message\n"
+                "  exec [cmd [args]] replace shell or apply redirections\n"
                 "  umask [mask]     display or set file mode creation mask\n"
                 "  exit [code]      exit the shell\n") < 0) {
         perror("mysh: help");

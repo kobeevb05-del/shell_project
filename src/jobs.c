@@ -394,11 +394,11 @@ static const char *state_name(job_state_t state)
     return "Unknown";
 }
 
-// выводит строчку про задание в формате [1]+ Running
-static void print_job_line(const job_t *job)
+// выводит строчку про задание в формате [1]+ Running в указанный поток
+static void print_job_line(int fd, const job_t *job)
 {
     const char *suffix = job->state == JOB_RUNNING ? " &" : "";
-    dprintf(STDOUT_FILENO, "[%d]%c  %-24s%s%s\n",
+    dprintf(fd, "[%d]%c  %-24s%s%s\n",
             job->id, marker_for(job->id), state_name(job->state),
             job->command, suffix);
 }
@@ -409,7 +409,7 @@ void jobs_notify(void)
     jobs_poll();
     for (size_t i = 0; i < job_count; ) {
         if (jobs[i].state != JOB_RUNNING && !jobs[i].notified) {
-            print_job_line(&jobs[i]);
+            print_job_line(STDERR_FILENO, &jobs[i]);
             jobs[i].notified = true;
         }
         if (jobs[i].state == JOB_DONE) {
@@ -425,7 +425,7 @@ int jobs_print_list(void)
 {
     jobs_poll();
     for (size_t i = 0; i < job_count; ) {
-        print_job_line(&jobs[i]);
+        print_job_line(STDOUT_FILENO, &jobs[i]);
         jobs[i].notified = true;
         if (jobs[i].state == JOB_DONE) {
             jobs_remove(jobs[i].id);
@@ -497,8 +497,8 @@ int jobs_wait_foreground(int id)
     }
     int code = job->last_status;
     if (job->state == JOB_STOPPED) {
-        dprintf(STDOUT_FILENO, "\n");
-        print_job_line(job);
+        dprintf(STDERR_FILENO, "\n");
+        print_job_line(STDERR_FILENO, job);
         job->notified = true;
         return code;
     }
@@ -560,9 +560,23 @@ int jobs_wait_target(const char *arg)
             return 127;
         }
         job_t *job = find_job(id);
-        while (job != NULL && job->state == JOB_RUNNING) {// -pgid ждёт всю группу
+        while (job != NULL && job->state == JOB_RUNNING) {
+            pid_t wait_for = -job->pgid;
+            if (job->pgid <= 0) {
+                /* В неинтерактивном режиме у задания нет отдельной группы, ждём по PID */
+                wait_for = -1;
+                for (size_t i = 0; i < job->proc_count; ++i) {
+                    if (!job->procs[i].exited && !job->procs[i].stopped) {
+                        wait_for = job->procs[i].pid;
+                        break;
+                    }
+                }
+                if (wait_for <= 0) {
+                    break;
+                }
+            }
             int status;
-            pid_t pid = waitpid(-job->pgid, &status, WUNTRACED);
+            pid_t pid = waitpid(wait_for, &status, WUNTRACED);
             if (pid == -1 && errno == EINTR) {
                 continue;
             }

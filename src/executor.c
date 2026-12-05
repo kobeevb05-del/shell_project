@@ -1,5 +1,6 @@
 #include "executor.h"
 #include "comm.h"
+#include "jobs.h"
 #include "redir.h"
 #include "signals.h"
 #include <signal.h>
@@ -20,9 +21,9 @@ static int print_errno(const char *name)
 
 /* Ищет команду без '/' в PATH
  При успехе не возвращается, при ошибке возвращает -1 и задаёт errno*/
-static int exec_from_path(const ast_simple_t *command)
+static int exec_from_path(char *const argv[])
 {
-    if (command->argv[0][0] == '\0') {
+    if (argv[0][0] == '\0') {
         errno = ENOENT;
         return -1;
     }
@@ -32,7 +33,7 @@ static int exec_from_path(const ast_simple_t *command)
         path = "/bin:/usr/bin";
     }
 
-    size_t name_length = strlen(command->argv[0]);
+    size_t name_length = strlen(argv[0]);
     int search_error = ENOENT;
     const char *directory = path;
 
@@ -63,9 +64,9 @@ static int exec_from_path(const ast_simple_t *command)
             candidate[directory_length] = '/';
         }
         memcpy(candidate + prefix_length,
-               command->argv[0], name_length + 1);
+               argv[0], name_length + 1);
 
-        execv(candidate, command->argv);
+        execv(candidate, argv);
 
         int exec_error = errno;
         free(candidate);
@@ -113,7 +114,9 @@ static builtin_fn find_builtin(const char *name)
 
 static bool is_builtin_command(const char *name)
 {
-    return find_builtin(name) != NULL || strcmp(name, "exit") == 0;
+    return find_builtin(name) != NULL ||
+           strcmp(name, "exit") == 0 ||
+           strcmp(name, "exec") == 0;
 }
 
 static int call_builtin(const ast_simple_t *command, shell_state_t *state)
@@ -147,6 +150,45 @@ static int run_builtin_in_parent(const ast_node_t *node, shell_state_t *state)
 
 static int run_node(const ast_node_t *node, shell_state_t *state);
 
+static void exec_external(char *const argv[])
+{
+    if (strchr(argv[0], '/') != NULL) {
+        execv(argv[0], argv);
+    } else {
+        exec_from_path(argv);
+    }
+}
+
+// встроенная exec: перенаправляет потоки самого шелла или заменяет его программой
+static int run_exec(const ast_node_t *node, shell_state_t *state)
+{
+    if (redir_apply(node) != 0) {
+        return 1;
+    }
+
+    const ast_simple_t *command = node->data.simple;
+    if (command->argc == 1) {
+        return 0;
+    }
+
+    if (state->interactive && signals_restore_child() != 0) {
+        signals_init_interactive(&state->shell_pgid);
+        return 1;
+    }
+
+    char *const *exec_argv = &command->argv[1];
+    exec_external(exec_argv);
+
+    int code = (errno == ENOENT || errno == ENOTDIR) ? 127 : 126;
+    print_errno(exec_argv[0]);
+    if (state->interactive) {
+        signals_init_interactive(&state->shell_pgid);
+    } else {
+        state->should_exit = true;
+    }
+    return code;
+}
+
 // настраивает потоки команды (и |& при необходимости), затем запускает её
 static void run_child_stage(const ast_node_t *node, bool pipe_stderr, const shell_state_t *state)
 {
@@ -157,25 +199,30 @@ static void run_child_stage(const ast_node_t *node, bool pipe_stderr, const shel
         _exit(1);
     }
     if (node->type == AST_SUBSHELL) {
+        jobs_free_all();
         shell_state_t child_state = *state;
         child_state.should_exit = false;
+        child_state.interactive = false;
         _exit(run_node(node->data.child, &child_state));
     }
 
     const ast_simple_t *command = node->data.simple;
-    if (is_builtin_command(command->argv[0])) {
+    char *const *exec_argv = command->argv;
+    if (strcmp(command->argv[0], "exec") == 0) {
+        if (command->argc == 1) {
+            _exit(0);
+        }
+        exec_argv = &command->argv[1];
+    } else if (is_builtin_command(command->argv[0])) {
         shell_state_t child_state = *state;
+        child_state.interactive = false;
         _exit(call_builtin(command, &child_state));
     }
 
-    if (strchr(command->argv[0], '/') != NULL) {
-        execv(command->argv[0], command->argv);
-    } else {
-        exec_from_path(command);
-    }
+    exec_external(exec_argv);
 
     int code = (errno == ENOENT || errno == ENOTDIR) ? 127 : 126;
-    print_errno(command->argv[0]);
+    print_errno(exec_argv[0]);
     _exit(code);
 }
 
@@ -218,13 +265,14 @@ static int wait_pipeline(size_t count, size_t started, const pid_t *pids)
 // запуск конвейера
 static int run_pipeline(const ast_node_t *node, bool background, const shell_state_t *state)
 {
+    const ast_node_t *job_node = node;
     // дерево | в массив
     size_t count = 1;
     for (const ast_node_t *p = node; p->type == AST_PIPE; p = p->data.binary.left) {
         ++count;
     }
 
-        const ast_node_t **stages = calloc(count, sizeof(*stages));
+    const ast_node_t **stages = calloc(count, sizeof(*stages));
     bool *pipe_errs = calloc(count, sizeof(*pipe_errs));
     pid_t *pids = calloc(count, sizeof(*pids));
     if (stages == NULL || pipe_errs == NULL || pids == NULL) {
@@ -250,6 +298,7 @@ static int run_pipeline(const ast_node_t *node, bool background, const shell_sta
     }
 
     size_t started = 0;
+    pid_t pgid = 0;
     int prev_read = -1;
     int result = 0;
 
@@ -262,7 +311,16 @@ static int run_pipeline(const ast_node_t *node, bool background, const shell_sta
 
         pid_t pid = fork();
         if (pid == 0) {
-            if (signals_restore_mask(&old_mask) != 0) {
+            if (state->interactive) {
+                pid_t target_pgid = pgid == 0 ? getpid() : pgid;
+                if (setpgid(0, target_pgid) == -1 && errno != EACCES) {
+                    _exit(print_errno("setpgid"));
+                }
+                if (!background && signals_set_terminal_pgrp(target_pgid) != 0) {
+                    _exit(1);
+                }
+            }
+            if (signals_restore_child() != 0 || signals_restore_mask(&old_mask) != 0) {
                 _exit(1);
             }
             //ребенок закрывает конец чтения нового потока
@@ -293,6 +351,17 @@ static int run_pipeline(const ast_node_t *node, bool background, const shell_sta
         if (pid == -1) {
             result = print_errno("fork");
         } else {
+            if (pgid == 0) {
+                pgid = pid;
+            }
+            if (state->interactive) {
+                if (setpgid(pid, pgid) == -1 && errno != EACCES) {
+                    print_errno("setpgid");
+                }
+                if (i == 0 && !background) {
+                    signals_set_terminal_pgrp(pgid);
+                }
+            }
             pids[started++] = pid;
         }
 
@@ -320,13 +389,31 @@ static int run_pipeline(const ast_node_t *node, bool background, const shell_sta
                 print_errno("kill");
             }
         }
-    }
-
-    if (!background || result != 0) {
-        int wait_res = wait_pipeline(count, started, pids);
-        if (result == 0) {
-            result = wait_res;
+        wait_pipeline(count, started, pids);
+        if (state->interactive && !background) {
+            signals_set_terminal_pgrp(state->shell_pgid);
         }
+    } else if (background) {
+        pid_t job_pgid = state->interactive ? pgid : 0;
+        int job_id = jobs_add(job_pgid, pids, started, job_node, JOB_RUNNING);
+        if (job_id < 0) {
+            fputs("mysh: jobs: out of memory\n", stderr);
+            result = 1;
+        } else if (state->interactive) {
+            dprintf(STDERR_FILENO, "[%d] %lld\n", job_id, (long long)pgid);
+        }
+    } else if (state->interactive) {
+        int job_id = jobs_add(pgid, pids, started, job_node, JOB_RUNNING);
+        if (job_id > 0) {
+            result = jobs_wait_foreground(job_id);
+        } else {
+            result = wait_pipeline(count, started, pids);
+        }
+        if (signals_set_terminal_pgrp(state->shell_pgid) != 0 && result == 0) {
+            result = 1;
+        }
+    } else {
+        result = wait_pipeline(count, started, pids);
     }
 
     if (signals_restore_mask(&old_mask) != 0) {
@@ -358,7 +445,6 @@ static bool is_supported(const ast_node_t *node)
 }
 
 // запуск фонового элемента (&): конвейеры через run_pipeline, остальное через fork
-// запуск фонового элемента (&): конвейеры через run_pipeline, остальное через fork
 static int run_background(const ast_node_t *node, const shell_state_t *state)
 {
     if (node->type == AST_SIMPLE || node->type == AST_PIPE ||
@@ -366,16 +452,49 @@ static int run_background(const ast_node_t *node, const shell_state_t *state)
         return run_pipeline(node, true, state);
     }
 
+    sigset_t old_mask;
+    if (signals_block_chld(&old_mask) != 0) {
+        return 1;
+    }
+
     pid_t pid = fork();
     if (pid == -1) {
-        return print_errno("fork");
+        int err = print_errno("fork");
+        signals_restore_mask(&old_mask);
+        return err;
     }
     if (pid == 0) {
+        if (state->interactive && setpgid(0, getpid()) == -1 && errno != EACCES) {
+            _exit(print_errno("setpgid"));
+        }
+        if (signals_restore_child() != 0 || signals_restore_mask(&old_mask) != 0) {
+            _exit(1);
+        }
+        jobs_free_all();
         shell_state_t child_state = *state;
         child_state.should_exit = false;
+        child_state.interactive = false;
         _exit(run_node(node, &child_state));
     }
-    return 0;
+
+    if (state->interactive && setpgid(pid, pid) == -1 && errno != EACCES) {
+        print_errno("setpgid");
+    }
+
+    int status = 0;
+    pid_t job_pgid = state->interactive ? pid : 0;
+    int job_id = jobs_add(job_pgid, &pid, 1, node, JOB_RUNNING);
+    if (job_id < 0) {
+        fputs("mysh: jobs: out of memory\n", stderr);
+        status = 1;
+    } else if (state->interactive) {
+        dprintf(STDERR_FILENO, "[%d] %lld\n", job_id, (long long)pid);
+    }
+
+    if (signals_restore_mask(&old_mask) != 0) {
+        status = 1;
+    }
+    return status;
 }
 
 // выполнение узла AST: списки, условия &&/||, фон &, встроенные и конвейеры
@@ -406,7 +525,9 @@ static int run_node(const ast_node_t *node, shell_state_t *state)
         status = run_background(node->data.child, state);
         break;
     case AST_SIMPLE:
-        if (is_builtin_command(node->data.simple->argv[0])) {
+        if (strcmp(node->data.simple->argv[0], "exec") == 0) {
+            status = run_exec(node, state);
+        } else if (is_builtin_command(node->data.simple->argv[0])) {
             status = run_builtin_in_parent(node, state);
         } else {
             status = run_pipeline(node, false, state);
@@ -427,6 +548,9 @@ static int run_node(const ast_node_t *node, shell_state_t *state)
 
 int executor_run(const ast_node_t *node, shell_state_t *state)
 {
+    if (signals_consume_sigchld()) {
+        jobs_poll();
+    }
     if (node == NULL) {
         return state->last_status;
     }
@@ -434,10 +558,6 @@ int executor_run(const ast_node_t *node, shell_state_t *state)
         fputs("mysh: executor: unsupported command syntax\n", stderr);
         state->last_status = 2;
         return 2;
-    }
-    if (signals_init_background() != 0) {
-        state->last_status = 1;
-        return 1;
     }
     return run_node(node, state);
 }

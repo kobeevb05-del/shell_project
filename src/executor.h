@@ -3,10 +3,13 @@
 
 #include "ast.h"
 #include <stdbool.h>
+#include <sys/types.h>
 
 typedef struct {
     int last_status;
     bool should_exit;
+    bool interactive;
+    pid_t shell_pgid;
 } shell_state_t;
 
 /* Выполняет команду, возвращает её статус. Дерево не освобождает. */

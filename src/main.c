@@ -1,5 +1,7 @@
 #include "parser.h"
 #include "executor.h"
+#include "jobs.h"
+#include "signals.h"
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -8,8 +10,9 @@
 #include <string.h>
 #include <unistd.h>
 
-// читает одну строку из потока с повтором при сигнале EINTR
-static ssize_t read_line(char **line, size_t *capacity, FILE *stream) {
+// читает одну строку из потока с повтором при сигнале EINTR (или прерыванием по SIGINT)
+static ssize_t read_line(char **line, size_t *capacity, FILE *stream,
+                         bool break_on_sigint) {
     for (;;) {
         errno = 0;
         ssize_t result = getline(line, capacity, stream);
@@ -23,6 +26,9 @@ static ssize_t read_line(char **line, size_t *capacity, FILE *stream) {
         }
 
         clearerr(stream);
+        if (break_on_sigint && signals_consume_sigint()) {
+            return -2;
+        }
     }
 }
 
@@ -72,7 +78,7 @@ static char *read_all(FILE *stream) {
 
     ssize_t bytes;
 
-    while ((bytes = read_line(&line, &line_capacity, stream)) >= 0) {
+    while ((bytes = read_line(&line, &line_capacity, stream, false)) >= 0) {
         if (!append_chunk(&buffer, &length, &capacity, line, (size_t)bytes)) {
             free(line);
             free(buffer);
@@ -273,6 +279,7 @@ static char *read_interactive_command(char **line, size_t *line_capacity,
 
     *eof_reached = false;
     *error_code = 0;
+    signals_consume_sigint();
 
     for (;;) {
         if (!print_prompt(continuation)) {
@@ -282,7 +289,16 @@ static char *read_interactive_command(char **line, size_t *line_capacity,
             return NULL;
         }
 
-        ssize_t bytes = read_line(line, line_capacity, stdin);
+        ssize_t bytes = read_line(line, line_capacity, stdin, true);
+        if (bytes == -2) {
+            length = 0;
+            if (buffer != NULL) {
+                buffer[0] = '\0';
+            }
+            continuation = false;
+            fputc('\n', stderr);
+            continue;
+        }
         if (bytes < 0) {
             if (feof(stdin)) {
                 fputc('\n', stderr);
@@ -398,9 +414,13 @@ int main(int argc, char **argv) {
     if (read_from_stdin && argc == 1 && isatty(STDIN_FILENO)) {
         char *line = NULL;
         size_t capacity = 0;
-        shell_state_t state = {0};
+        shell_state_t state = { .interactive = true };
+        if (signals_init_interactive(&state.shell_pgid) != 0) {
+            return 1;
+        }
 
         for (;;) {
+            jobs_notify();
             bool eof_reached = false;
             int read_error = 0;
             char *command = read_interactive_command(&line, &capacity,
@@ -418,6 +438,7 @@ int main(int argc, char **argv) {
             }
         }
 
+        jobs_free_all();
         free(line);
         return state.last_status;
     }
@@ -431,8 +452,19 @@ int main(int argc, char **argv) {
         }
     }
 
-    shell_state_t state = {0};
+    if (signals_init_noninteractive() != 0) {
+        if (read_from_stdin) {
+            free(input);
+        }
+        return 1;
+    }
+
+    shell_state_t state = {
+        .interactive = false,
+        .shell_pgid = getpgrp()
+    };
     int result = process_input(input, mode, &state);
+    jobs_free_all();
 
     if (read_from_stdin) {
         free(input);
