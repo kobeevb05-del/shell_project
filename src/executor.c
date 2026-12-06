@@ -89,6 +89,136 @@ static int exec_from_path(char *const argv[])
     return -1;
 }
 
+// выводит таблицу заданий
+static int builtin_jobs(const ast_simple_t *command)
+{
+    if (command->argc != 1) {
+        fputs("mysh: jobs: arguments are not supported\n", stderr);
+        return 2;
+    }
+    return jobs_print_list();
+}
+
+// без аргументов ждёт все задания, иначе указанные
+static int builtin_wait(const ast_simple_t *command)
+{
+    if (command->argc == 1) {
+        return jobs_wait_all();
+    }
+    int status = 0;
+    for (size_t i = 1; i < command->argc; ++i) {
+        status = jobs_wait_target(command->argv[i]);
+    }
+    return status;
+}
+
+// убирает задание из таблицы, процессы продолжают работать
+static int builtin_disown(const ast_simple_t *command)
+{
+    if (command->argc > 2) {
+        fputs("mysh: disown: too many arguments\n", stderr);
+        return 1;
+    }
+    const char *spec = command->argc == 2 ? command->argv[1] : NULL;
+    int id = jobs_resolve(spec);
+    if (id < 0) {
+        fprintf(stderr, "mysh: disown: %s: no such job\n",
+                spec != NULL ? spec : "current");
+        return 1;
+    }
+    jobs_remove(id);
+    return 0;
+}
+
+// переводит остановленное или фоновое задание на передний план
+static int builtin_fg(const ast_simple_t *command, shell_state_t *state)
+{
+    if (!state->interactive) {
+        fputs("mysh: fg: no job control\n", stderr);
+        return 1;
+    }
+    if (command->argc > 2) {
+        fputs("mysh: fg: too many arguments\n", stderr);
+        return 1;
+    }
+
+    jobs_poll();
+    const char *spec = command->argc == 2 ? command->argv[1] : NULL;
+    int id = jobs_resolve(spec);
+    if (id < 0) {
+        fprintf(stderr, "mysh: fg: %s: no such job\n",
+                spec != NULL ? spec : "current");
+        return 1;
+    }
+
+    pid_t pgid = jobs_get_pgid(id);
+    if (dprintf(STDOUT_FILENO, "%s\n", jobs_get_command(id)) < 0) {
+        perror("mysh: fg");
+        return 1;
+    }
+
+    if (signals_set_terminal_pgrp(pgid) != 0) {
+        return 1;
+    }
+    if (kill(-pgid, SIGCONT) == -1) {
+        print_errno("kill");
+        signals_set_terminal_pgrp(state->shell_pgid);
+        return 1;
+    }
+
+    jobs_mark_running(id);
+    int status = jobs_wait_foreground(id);
+    if (signals_set_terminal_pgrp(state->shell_pgid) != 0 && status == 0) {
+        status = 1;
+    }
+    return status;
+}
+
+// возобновляет остановленное задание в фоне
+static int builtin_bg(const ast_simple_t *command, const shell_state_t *state)
+{
+    if (!state->interactive) {
+        fputs("mysh: bg: no job control\n", stderr);
+        return 1;
+    }
+    if (command->argc > 2) {
+        fputs("mysh: bg: too many arguments\n", stderr);
+        return 1;
+    }
+
+    jobs_poll();
+    const char *spec = command->argc == 2 ? command->argv[1] : NULL;
+    int id = jobs_resolve(spec);
+    if (id < 0) {
+        fprintf(stderr, "mysh: bg: %s: no such job\n",
+                spec != NULL ? spec : "current");
+        return 1;
+    }
+
+    job_state_t job_state = jobs_get_state(id);
+    if (job_state == JOB_RUNNING) {
+        fprintf(stderr, "mysh: bg: job %d already in background\n", id);
+        return 0;
+    }
+    if (job_state == JOB_DONE) {
+        fprintf(stderr, "mysh: bg: job %d has terminated\n", id);
+        jobs_remove(id);
+        return 1;
+    }
+
+    pid_t pgid = jobs_get_pgid(id);
+    if (kill(-pgid, SIGCONT) == -1) {
+        return print_errno("kill");
+    }
+
+    jobs_mark_running(id);
+    if (dprintf(STDOUT_FILENO, "[%d]+ %s &\n", id, jobs_get_command(id)) < 0) {
+        perror("mysh: bg");
+        return 1;
+    }
+    return 0;
+}
+
 typedef int (*builtin_fn)(const ast_simple_t *);
 
 // проверка на встроенную команду (кроме exit)
@@ -109,6 +239,15 @@ static builtin_fn find_builtin(const char *name)
     if (strcmp(name, "umask") == 0) {
         return comm_umask;
     }
+    if (strcmp(name, "jobs") == 0) {
+        return builtin_jobs;
+    }
+    if (strcmp(name, "wait") == 0) {
+        return builtin_wait;
+    }
+    if (strcmp(name, "disown") == 0) {
+        return builtin_disown;
+    }
     return NULL;
 }
 
@@ -116,13 +255,21 @@ static bool is_builtin_command(const char *name)
 {
     return find_builtin(name) != NULL ||
            strcmp(name, "exit") == 0 ||
-           strcmp(name, "exec") == 0;
+           strcmp(name, "exec") == 0 ||
+           strcmp(name, "fg") == 0 ||
+           strcmp(name, "bg") == 0;
 }
 
 static int call_builtin(const ast_simple_t *command, shell_state_t *state)
 {
     if (strcmp(command->argv[0], "exit") == 0) {
         return comm_exit(command, state->last_status, &state->should_exit);
+    }
+    if (strcmp(command->argv[0], "fg") == 0) {
+        return builtin_fg(command, state);
+    }
+    if (strcmp(command->argv[0], "bg") == 0) {
+        return builtin_bg(command, state);
     }
     return find_builtin(command->argv[0])(command);
 }
@@ -240,6 +387,7 @@ static int wait_pipeline(size_t count, size_t started, const pid_t *pids)
         if (pid == -1) {
             return print_errno("waitpid");
         }
+        jobs_update_process(pid, status);
 
         for (size_t i = 0; i < started; ++i) {
             if (pids[i] != pid) {
