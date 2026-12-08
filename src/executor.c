@@ -5,6 +5,8 @@
 #include "signals.h"
 #include <signal.h>
 #include <errno.h>
+#include <limits.h>
+#include <strings.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -219,6 +221,130 @@ static int builtin_bg(const ast_simple_t *command, const shell_state_t *state)
     return 0;
 }
 
+// переводит имя ("TERM", "SIGTERM") или номер сигнала в номер, иначе -1
+static int parse_signal(const char *spec)
+{
+    static const struct {
+        const char *name;
+        int sig;
+    } table[] = {
+        {"HUP", SIGHUP},   {"INT", SIGINT},   {"QUIT", SIGQUIT},
+        {"KILL", SIGKILL}, {"TERM", SIGTERM}, {"STOP", SIGSTOP},
+        {"CONT", SIGCONT}, {"TSTP", SIGTSTP}, {"TTIN", SIGTTIN},
+        {"TTOU", SIGTTOU}, {"USR1", SIGUSR1}, {"USR2", SIGUSR2},
+        {"CHLD", SIGCHLD}, {"ALRM", SIGALRM}, {"PIPE", SIGPIPE}
+    };
+
+    if (spec == NULL || spec[0] == '\0') {
+        return -1;
+    }
+
+    if ((unsigned char)spec[0] >= '0' && (unsigned char)spec[0] <= '9') {
+        char *end = NULL;
+        errno = 0;
+        long val = strtol(spec, &end, 10);
+        /* 0 — проверка существования процесса, 1..64 — стандартные и RT-сигналы */
+        enum { MAX_SIGNAL_NUM = 64 };
+        if (*end != '\0' || errno == ERANGE || val < 0 || val > MAX_SIGNAL_NUM) {
+            return -1;
+        }
+        return (int)val;
+    }
+
+    const size_t sig_prefix_len = sizeof("SIG") - 1;
+    if (strncasecmp(spec, "SIG", sig_prefix_len) == 0) {
+        spec += sig_prefix_len;
+    }
+    if (spec[0] == '\0') {
+        return -1;
+    }
+
+    for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); ++i) {
+        if (strcasecmp(spec, table[i].name) == 0) {
+            return table[i].sig;
+        }
+    }
+    return -1;
+}
+
+// посылает сигнал процессу (PID) или заданию (%n / %+ / %-)
+static int builtin_kill(const ast_simple_t *command)
+{
+    if (command->argc < 2) {
+        fputs("mysh: kill: usage: kill [-s sigspec | -sigspec] pid | %job ...\n", stderr);
+        return 1;
+    }
+
+    int sig = SIGTERM;
+    size_t first_target = 1;
+
+    if (strcmp(command->argv[1], "-s") == 0) {
+        if (command->argc < 3) {
+            fputs("mysh: kill: -s: option requires an argument\n", stderr);
+            return 1;
+        }
+        sig = parse_signal(command->argv[2]);
+        if (sig < 0) {
+            fprintf(stderr, "mysh: kill: %s: invalid signal specification\n",
+                    command->argv[2]);
+            return 1;
+        }
+        first_target = 3;
+    } else if (command->argv[1][0] == '-') {
+        const char *sig_spec = &command->argv[1][1];
+        sig = parse_signal(sig_spec);
+        if (sig < 0) {
+            fprintf(stderr, "mysh: kill: %s: invalid signal specification\n",
+                    sig_spec);
+            return 1;
+        }
+        first_target = 2;
+    }
+
+    if (first_target >= command->argc) {
+        fputs("mysh: kill: usage: kill [-s sigspec | -sigspec] pid | %job ...\n", stderr);
+        return 1;
+    }
+
+    jobs_poll();
+    int exit_code = 0;
+
+    for (size_t i = first_target; i < command->argc; ++i) {
+        const char *target = command->argv[i];
+        if (target[0] == '%') {
+            int id = jobs_resolve(target);
+            if (id < 0) {
+                fprintf(stderr, "mysh: kill: %s: no such job\n", target);
+                exit_code = 1;
+                continue;
+            }
+            if (jobs_send_signal(id, sig) == -1) {
+                fprintf(stderr, "mysh: kill: %s: %s\n", target, strerror(errno));
+                exit_code = 1;
+            }
+            continue;
+        }
+
+        char *end = NULL;
+        errno = 0;
+        long long val = strtoll(target, &end, 10);
+        if (target[0] == '\0' || *end != '\0' || errno == ERANGE ||
+            val <= 0 || val > INT_MAX) {
+            fprintf(stderr, "mysh: kill: %s: arguments must be process or job IDs\n",
+                    target);
+            exit_code = 1;
+            continue;
+        }
+
+        if (kill((pid_t)val, sig) == -1) {
+            fprintf(stderr, "mysh: kill: (%lld): %s\n", val, strerror(errno));
+            exit_code = 1;
+        }
+    }
+
+    return exit_code;
+}
+
 typedef int (*builtin_fn)(const ast_simple_t *);
 
 // проверка на встроенную команду (кроме exit)
@@ -247,6 +373,9 @@ static builtin_fn find_builtin(const char *name)
     }
     if (strcmp(name, "disown") == 0) {
         return builtin_disown;
+    }
+        if (strcmp(name, "kill") == 0) {
+        return builtin_kill;
     }
     return NULL;
 }

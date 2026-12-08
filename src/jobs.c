@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -449,6 +450,36 @@ void jobs_mark_running(int id)
     job->state = JOB_RUNNING;
     job->notified = true;
     promote_marker(id);
+}
+
+// посылает сигнал группе задания
+int jobs_send_signal(int id, int sig)
+{
+    const job_t *job = find_job(id);
+    if (job == NULL) {
+        errno = ESRCH;
+        return -1;
+    }
+    if (job->pgid > 0) {
+        return kill(-job->pgid, sig);
+    }
+
+    bool sent = false;
+    for (size_t i = 0; i < job->proc_count; ++i) {
+        if (job->procs[i].exited) {
+            continue;
+        }
+        if (kill(job->procs[i].pid, sig) == 0) {
+            sent = true;
+        } else if (errno != ESRCH) {
+            return -1;
+        }
+    }
+    if (!sent) {
+        errno = ESRCH;
+        return -1;
+    }
+    return 0;
 }
 
 // проверяет, остались ли остановленные задания

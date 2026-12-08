@@ -37,6 +37,8 @@ int jobs_print_list(void);
 
 void jobs_mark_running(int id);
 
+int jobs_send_signal(int id, int sig);
+
 bool jobs_has_stopped(void);
 
 int jobs_wait_foreground(int id);
