@@ -494,6 +494,38 @@ bool jobs_has_stopped(void)
     return false;
 }
 
+// при выходе из шелл посылает SIGHUP заданиям (остановленным SIGCONT)
+void jobs_hangup_all(void)
+{
+    jobs_poll();
+    for (size_t i = 0; i < job_count; ++i) {
+        if (jobs[i].state == JOB_DONE) {
+            continue;
+        }
+        if (jobs[i].pgid > 0) {
+            if (kill(-jobs[i].pgid, SIGHUP) == -1 && errno != ESRCH) {
+                fprintf(stderr, "mysh: kill: %s\n", strerror(errno));
+            }
+            if (jobs[i].state == JOB_STOPPED &&
+                kill(-jobs[i].pgid, SIGCONT) == -1 && errno != ESRCH) {
+                fprintf(stderr, "mysh: kill: %s\n", strerror(errno));
+            }
+            continue;
+        }
+        for (size_t j = 0; j < jobs[i].proc_count; ++j) {
+            if (jobs[i].procs[j].exited) {
+                continue;
+            }
+            if (kill(jobs[i].procs[j].pid, SIGHUP) == -1 && errno != ESRCH) {
+                fprintf(stderr, "mysh: kill: %s\n", strerror(errno));
+            }
+            if (jobs[i].state == JOB_STOPPED &&
+                kill(jobs[i].procs[j].pid, SIGCONT) == -1 && errno != ESRCH) {
+                fprintf(stderr, "mysh: kill: %s\n", strerror(errno));
+            }
+        }
+    }
+}
 
 // ждёт задание на переднем плане 
 // (если остановили через Ctrl-Z, оставляет в таблице)

@@ -438,8 +438,8 @@ int main(int argc, char **argv) {
             }
         }
 
+        jobs_hangup_all();
         jobs_free_all();
-        free(line);
         return state.last_status;
     }
 

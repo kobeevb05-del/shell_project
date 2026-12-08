@@ -10,6 +10,7 @@ typedef struct {
     bool should_exit;
     bool interactive;
     pid_t shell_pgid;
+    bool exit_warned;
 } shell_state_t;
 
 /* Выполняет команду, возвращает её статус. Дерево не освобождает. */

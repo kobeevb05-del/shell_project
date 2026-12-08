@@ -20,9 +20,13 @@ int jobs_resolve(const char *spec);
 
 // только поля задания по id
 pid_t jobs_get_pgid(int id);
+
 const char *jobs_get_command(int id);
+
 job_state_t jobs_get_state(int id);
+
 int jobs_get_status(int id);
+
 void jobs_remove(int id); // удалить 1 задание
 
 void jobs_free_all(void);
@@ -40,6 +44,8 @@ void jobs_mark_running(int id);
 int jobs_send_signal(int id, int sig);
 
 bool jobs_has_stopped(void);
+
+void jobs_hangup_all(void); // завершает задания при выходе
 
 int jobs_wait_foreground(int id);
 
