@@ -9,6 +9,8 @@ SOURCES += src/redir.c src/signals.c
 HEADERS += src/redir.h src/signals.h
 SOURCES += src/jobs.c
 HEADERS += src/jobs.h
+SOURCES += src/jobcmd.c
+HEADERS += src/jobcmd.h
 .PHONY: all debug clean test
 
 all: $(TARGET)
