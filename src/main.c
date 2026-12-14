@@ -1,6 +1,7 @@
 #include "parser.h"
 #include "executor.h"
 #include "jobs.h"
+#include "lineedit.h"
 #include "signals.h"
 #include <errno.h>
 #include <stdbool.h>
@@ -10,25 +11,16 @@
 #include <string.h>
 #include <unistd.h>
 
-// читает одну строку из потока с повтором при сигнале EINTR (или прерыванием по SIGINT)
-static ssize_t read_line(char **line, size_t *capacity, FILE *stream,
-                         bool break_on_sigint) {
+// читает одну строку из файла или канала, повторяя чтение при EINTR
+static ssize_t read_line(char **line, size_t *capacity, FILE *stream) {
     for (;;) {
         errno = 0;
         ssize_t result = getline(line, capacity, stream);
 
-        if (result >= 0 || feof(stream)) {
+        if (result >= 0 || feof(stream) || errno != EINTR) {
             return result;
         }
-
-        if (errno != EINTR) {
-            return -1;
-        }
-
         clearerr(stream);
-        if (break_on_sigint && signals_consume_sigint()) {
-            return -2;
-        }
     }
 }
 
@@ -78,7 +70,7 @@ static char *read_all(FILE *stream) {
 
     ssize_t bytes;
 
-    while ((bytes = read_line(&line, &line_capacity, stream, false)) >= 0) {
+    while ((bytes = read_line(&line, &line_capacity, stream)) >= 0) {
         if (!append_chunk(&buffer, &length, &capacity, line, (size_t)bytes)) {
             free(line);
             free(buffer);
@@ -269,9 +261,8 @@ static bool print_prompt(bool continuation) {
     return fputs("?$ ", stderr) != EOF && fflush(stderr) != EOF;
 }
 
-// чтение интерактивной команды
-static char *read_interactive_command(char **line, size_t *line_capacity,
-                                      bool *eof_reached, int *error_code) {
+// читает с терминала одну команду, возможно из нескольких строк
+static char *read_interactive_command(bool *eof_reached, int *error_code) {
     char *buffer = NULL;
     size_t length = 0;
     size_t capacity = 0;
@@ -289,35 +280,35 @@ static char *read_interactive_command(char **line, size_t *line_capacity,
             return NULL;
         }
 
-        ssize_t bytes = read_line(line, line_capacity, stdin, true);
-        if (bytes == -2) {
+        char *line = NULL;
+        size_t line_length = 0;
+        lineedit_status_t status = lineedit_read(&line, &line_length);
+
+        if (status == LINEEDIT_INTERRUPTED) {
+            // Ctrl-C: выбрасываем всё набранное, даже многострочное
             length = 0;
             if (buffer != NULL) {
                 buffer[0] = '\0';
             }
             continuation = false;
-            fputc('\n', stderr);
             continue;
         }
-        if (bytes < 0) {
-            if (feof(stdin)) {
-                fputc('\n', stderr);
-                *eof_reached = true;
-                return buffer;
-            }
-            int saved_errno = errno != 0 ? errno : EIO;
-            fprintf(stderr, "mysh: input: %s\n", strerror(saved_errno));
-            free(buffer);
-            *error_code = 1;
-            return NULL;
+        if (status == LINEEDIT_EOF) {
+            fputc('\n', stderr);
+            *eof_reached = true;
+            return buffer;
         }
 
-        if (!append_chunk(&buffer, &length, &capacity, *line, (size_t)bytes)) {
+        bool ok = status == LINEEDIT_OK &&
+                  append_chunk(&buffer, &length, &capacity, line, line_length);
+        if (!ok) {
             fprintf(stderr, "mysh: input: %s\n", strerror(errno));
+            free(line);
             free(buffer);
             *error_code = 1;
             return NULL;
         }
+        free(line);
 
         if (!needs_continuation(buffer)) {
             return buffer;
@@ -346,16 +337,16 @@ static void print_tokens(const token_list_t *tokens) {
 typedef enum { MODE_NORMAL, MODE_TOKENS, MODE_AST } input_mode_t;
 
 // лексер -> парсер -> исполнитель и освобождение памяти
-static int process_input(const char *input, input_mode_t mode, shell_state_t *state) {
+// код возврата остаётся в state->last_status, false - дальше выполнять нельзя
+static bool process_input(const char *input, input_mode_t mode, shell_state_t *state) {
     token_list_t tokens;
     lexer_error_t lex_error;
-    int command_status = 0;
 
     if (!lexer_tokenize(input, &tokens, &lex_error)) {
         fprintf(stderr, "mysh: lexer: byte %zu: %s\n",
                 lex_error.position, lex_error.message);
         state->last_status = 2;
-        return 2;
+        return false;
     }
 
     if (mode == MODE_TOKENS) {
@@ -367,7 +358,7 @@ static int process_input(const char *input, input_mode_t mode, shell_state_t *st
                     result.error.position, result.error.message);
             token_list_free(&tokens);
             state->last_status = 2;
-            return 2;
+            return false;
         }
 
         ast_node_t *root = result.tree;
@@ -375,7 +366,7 @@ static int process_input(const char *input, input_mode_t mode, shell_state_t *st
         if (mode == MODE_AST) {
             ast_node_print(stdout, root);
         } else {
-            command_status = executor_run(root, state);
+            executor_run(root, state);
         }
         ast_node_free(root);
     }
@@ -384,9 +375,39 @@ static int process_input(const char *input, input_mode_t mode, shell_state_t *st
     if (ferror(stdout) || fflush(stdout) == EOF) {
         fputs("mysh: output: write failed\n", stderr);
         state->last_status = 1;
-        return 1;
+        return false;
     }
-    return command_status;
+    return true;
+}
+
+// выполняет текст из -c или файла по одной команде, как bash:
+// всё, что стоит до синтаксической ошибки, успевает выполниться
+static void run_script(const char *input, shell_state_t *state) {
+    char *command = NULL;
+    size_t length = 0;
+    size_t capacity = 0;
+
+    while (*input != '\0' && !state->should_exit) {
+        const char *newline = strchr(input, '\n');
+        size_t size = newline == NULL ? strlen(input)
+                                      : (size_t)(newline - input) + 1;
+        if (!append_chunk(&command, &length, &capacity, input, size)) {
+            fprintf(stderr, "mysh: input: %s\n", strerror(errno));
+            state->last_status = 1;
+            break;
+        }
+        input += size;
+
+        // незаконченную команду дополняем следующей строкой, если она есть
+        if (*input != '\0' && needs_continuation(command)) {
+            continue;
+        }
+        if (!process_input(command, MODE_NORMAL, state)) {
+            break;
+        }
+        length = 0;
+    }
+    free(command);
 }
 
 // разбор аргументов запуска и выбор интерактивного или обычного режима
@@ -412,8 +433,6 @@ int main(int argc, char **argv) {
     }
 
     if (read_from_stdin && argc == 1 && isatty(STDIN_FILENO)) {
-        char *line = NULL;
-        size_t capacity = 0;
         shell_state_t state = { .interactive = true };
         if (signals_init_interactive(&state.shell_pgid) != 0) {
             return 1;
@@ -423,8 +442,7 @@ int main(int argc, char **argv) {
             jobs_notify();
             bool eof_reached = false;
             int read_error = 0;
-            char *command = read_interactive_command(&line, &capacity,
-                                                     &eof_reached, &read_error);
+            char *command = read_interactive_command(&eof_reached, &read_error);
             if (read_error != 0) {
                 state.last_status = read_error;
                 break;
@@ -433,8 +451,16 @@ int main(int argc, char **argv) {
                 process_input(command, mode, &state);
                 free(command);
             }
-            if (eof_reached || state.should_exit) {
+            if (state.should_exit) {
                 break;
+            }
+            if (eof_reached) {
+                // Ctrl-D ведёт себя как exit: первый раз только предупреждает
+                if (state.exit_warned || !jobs_has_stopped()) {
+                    break;
+                }
+                fputs("There are stopped jobs.\n", stderr);
+                state.exit_warned = true;
             }
         }
 
@@ -463,12 +489,16 @@ int main(int argc, char **argv) {
         .interactive = false,
         .shell_pgid = getpgrp()
     };
-    int result = process_input(input, mode, &state);
+    if (mode == MODE_NORMAL) {
+        run_script(input, &state);
+    } else {
+        process_input(input, mode, &state);
+    }
     jobs_free_all();
 
     if (read_from_stdin) {
         free(input);
     }
 
-    return result;
+    return state.last_status;
 }

@@ -11,6 +11,8 @@ SOURCES += src/jobs.c
 HEADERS += src/jobs.h
 SOURCES += src/jobcmd.c
 HEADERS += src/jobcmd.h
+SOURCES += src/lineedit.c
+HEADERS += src/lineedit.h
 .PHONY: all debug clean test
 
 all: $(TARGET)

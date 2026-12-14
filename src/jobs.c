@@ -565,6 +565,9 @@ int jobs_wait_foreground(int id)
         job->notified = true;
         return code;
     }
+    if (code == 128 + SIGINT) {
+        dprintf(STDERR_FILENO, "\n"); // после ^C приглашение начнётся с новой строки
+    }
 
     jobs_remove(id);
     return code;
