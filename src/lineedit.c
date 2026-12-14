@@ -10,13 +10,19 @@
 #include <termios.h>
 #include <unistd.h>
 
-// коды клавиш, которые терминал присылает в raw mode
+// коды клавиш
 enum {
-    KEY_CTRL_C = 0x03, 
+    KEY_ERROR = -2,
+    KEY_EOF = -1,
+    KEY_CTRL_C = 0x03,
     KEY_CTRL_D = 0x04,
-    KEY_CTRL_H = 0x08, 
-    KEY_ESCAPE = 0x1b, 
-    KEY_BACKSPACE = 0x7f
+    KEY_CTRL_H = 0x08,
+    KEY_ENTER = '\n',
+    KEY_ESCAPE = 0x1b,
+    KEY_BACKSPACE = 0x7f,
+    KEY_LEFT = 256, // больше любого байта
+    KEY_RIGHT,
+    KEY_UNKNOWN
 };
 
 enum { INITIAL_CAPACITY = 128 };
@@ -133,69 +139,96 @@ static ssize_t read_byte(char *c)
 }
 
 // Разбирает остаток последовательности после ESC
-static bool handle_escape(editor_t *editor)
+static int read_escape(void)
 {
     char c;
     if (read_byte(&c) != 1 || (c != '[' && c != 'O')) {
-        return true;
+        return KEY_UNKNOWN;
     }
     // между '[' и последней буквой пропускаем цифры и ';'
     do {
         if (read_byte(&c) != 1) {
-            return true;
+            return KEY_UNKNOWN;
         }
     } while ((c >= '0' && c <= '9') || c == ';');
 
-    if (c == 'D' && editor->cursor > 0) {
-        --editor->cursor;
-        return write_all("\x1b[D", 3); //Стрелка <-
+    if (c == 'D') {
+        return KEY_LEFT;
     }
-    if (c == 'C' && editor->cursor < editor->length) {
-        ++editor->cursor;
-        return write_all("\x1b[C", 3); //Стрелка ->
+    if (c == 'C') {
+        return KEY_RIGHT;
     }
-    return true; // остальные клавиши не поддерживаются
+    return KEY_UNKNOWN; // остальные клавиши не поддерживаются
 }
 
-// Основной цикл: прочитать байт, выполнить действие клавиши
+// Читает одну клавишу и возвращает её код
+static int read_key(void)
+{
+    char c;
+    ssize_t count = read_byte(&c);
+    while (count == -1 && errno == EINTR) {
+        if (signals_consume_sigint()) {
+            return KEY_CTRL_C;
+        }
+        count = read_byte(&c); // помешал другой сигнал, повтор
+    }
+    if (count == -1) {
+        return KEY_ERROR;
+    }
+    if (count == 0) {
+        return KEY_EOF;
+    }
+
+    switch (c) {
+    case '\r': return KEY_ENTER;
+    case KEY_CTRL_H: return KEY_BACKSPACE;
+    case KEY_ESCAPE: return read_escape();
+    default: return (unsigned char)c; // код от 0 до 255
+    }
+}
+
+// Основной цикл: прочитать клавишу, выполнить её действие
 static lineedit_status_t edit_line(editor_t *editor)
 {
     for (;;) {
-        char c;
-        ssize_t count = read_byte(&c);
-        if (count == 0) {
-            return LINEEDIT_EOF;
-        }
-        if (count == -1) {
-            if (errno != EINTR) {
-                return LINEEDIT_ERROR;
-            }
-
-            if (!signals_consume_sigint()) {
-                continue;
-            }
-            c = KEY_CTRL_C;
-        }
-
+        int key = read_key();
         bool ok = true;
-        unsigned char code = (unsigned char)c;
-        if (code == '\r' || code == '\n') {
+
+        switch (key) {
+        case KEY_ERROR: return LINEEDIT_ERROR;
+        case KEY_EOF: return LINEEDIT_EOF;
+        case KEY_ENTER:
             editor->text[editor->length++] = '\n';
             editor->text[editor->length] = '\0';
             return write_all("\n", 1) ? LINEEDIT_OK : LINEEDIT_ERROR;
-        } else if (code == KEY_CTRL_C) {
+        case KEY_CTRL_C:
             return write_all("^C\n", 3) ? LINEEDIT_INTERRUPTED : LINEEDIT_ERROR;
-        } else if (code == KEY_CTRL_D) {
+        case KEY_CTRL_D:
             if (editor->length == 0) {
                 return LINEEDIT_EOF;
             }
-        } else if (code == KEY_BACKSPACE || code == KEY_CTRL_H) {
+            break;
+        case KEY_BACKSPACE:
             ok = erase_char(editor);
-        } else if (code == KEY_ESCAPE) {
-            ok = handle_escape(editor);
-        } else if (code >= ' ') {
-            ok = insert_char(editor, c);
-        } // остальные (Ctrl-Z, Ctrl-\, Tab) игнорируем
+            break;
+        case KEY_LEFT:
+            if (editor->cursor > 0) {
+                --editor->cursor;
+                ok = write_all("\x1b[D", 3); // стрелка <-
+            }
+            break;
+        case KEY_RIGHT:
+            if (editor->cursor < editor->length) {
+                ++editor->cursor;
+                ok = write_all("\x1b[C", 3); // стрелка ->
+            }
+            break;
+        default:
+            if (key >= ' ' && key < KEY_LEFT) {
+                ok = insert_char(editor, (char)key);
+            } // остальные (Ctrl-Z, Ctrl-\, Tab) игнорируем
+            break;
+        }
 
         if (!ok) {
             return LINEEDIT_ERROR;
