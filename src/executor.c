@@ -40,20 +40,17 @@ static int exec_from_path(char *const argv[])
 
     while (directory != NULL) {
         const char *separator = strchr(directory, ':');
-        size_t directory_length = separator == NULL
-            ? strlen(directory)
-            : (size_t)(separator - directory);
+        size_t directory_length =
+            separator == NULL ? strlen(directory) : (size_t)(separator - directory);
 
         // Проверяем размер до сложения: каталог, имя, '/' и '\0'
-        if (name_length > SIZE_MAX - 2 ||
-            directory_length > SIZE_MAX - name_length - 2) {
+        if (name_length > SIZE_MAX - 2 || directory_length > SIZE_MAX - name_length - 2) {
             errno = ENAMETOOLONG;
             return -1;
         }
 
         // Пустой элемент PATH означает текущий каталог
-        size_t prefix_length = directory_length == 0
-            ? 0 : directory_length + 1;
+        size_t prefix_length = directory_length == 0 ? 0 : directory_length + 1;
 
         char *candidate = malloc(prefix_length + name_length + 1);
         if (candidate == NULL) {
@@ -64,8 +61,7 @@ static int exec_from_path(char *const argv[])
             memcpy(candidate, directory, directory_length);
             candidate[directory_length] = '/';
         }
-        memcpy(candidate + prefix_length,
-               argv[0], name_length + 1);
+        memcpy(candidate + prefix_length, argv[0], name_length + 1);
 
         execv(candidate, argv);
 
@@ -76,9 +72,7 @@ static int exec_from_path(char *const argv[])
             search_error = EACCES;
         }
 
-        if (exec_error != ENOENT &&
-            exec_error != ENOTDIR &&
-            exec_error != EACCES) {
+        if (exec_error != ENOENT && exec_error != ENOTDIR && exec_error != EACCES) {
             errno = exec_error;
             return -1;
         }
@@ -127,11 +121,8 @@ static builtin_fn find_builtin(const char *name)
 
 static bool is_builtin_command(const char *name)
 {
-    return find_builtin(name) != NULL ||
-           strcmp(name, "exit") == 0 ||
-           strcmp(name, "exec") == 0 ||
-           strcmp(name, "fg") == 0 ||
-           strcmp(name, "bg") == 0;
+    return find_builtin(name) != NULL || strcmp(name, "exit") == 0 || strcmp(name, "exec") == 0 ||
+           strcmp(name, "fg") == 0 || strcmp(name, "bg") == 0;
 }
 
 static int call_builtin(const ast_simple_t *command, shell_state_t *state)
@@ -215,7 +206,7 @@ static void run_child_stage(const ast_node_t *node, bool pipe_stderr, const shel
 {
     if (redir_apply(node) != 0) {
         _exit(1);
-    }// для |& гоним ошибки туда же, куда уже направлен обычный вывод
+    } // для |& гоним ошибки туда же, куда уже направлен обычный вывод
     if (pipe_stderr && redir_dup2(STDOUT_FILENO, STDERR_FILENO) != 0) {
         _exit(1);
     }
@@ -451,17 +442,14 @@ static int run_pipeline(const ast_node_t *node, bool background, const shell_sta
 static bool is_supported(const ast_node_t *node)
 {
     switch (node->type) {
-    case AST_SIMPLE:
-        return true;
-    case AST_PIPE: 
-    case AST_SEQUENCE: 
+    case AST_SIMPLE: return true;
+    case AST_PIPE:
+    case AST_SEQUENCE:
     case AST_AND:
     case AST_OR:
-        return is_supported(node->data.binary.left) &&
-               is_supported(node->data.binary.right);
+        return is_supported(node->data.binary.left) && is_supported(node->data.binary.right);
     case AST_BACKGROUND:
-    case AST_SUBSHELL:
-        return is_supported(node->data.child);
+    case AST_SUBSHELL: return is_supported(node->data.child);
     }
     return false;
 }
@@ -469,8 +457,7 @@ static bool is_supported(const ast_node_t *node)
 // запуск фонового элемента (&): конвейеры через run_pipeline, остальное через fork
 static int run_background(const ast_node_t *node, const shell_state_t *state)
 {
-    if (node->type == AST_SIMPLE || node->type == AST_PIPE ||
-        node->type == AST_SUBSHELL) {
+    if (node->type == AST_SIMPLE || node->type == AST_PIPE || node->type == AST_SUBSHELL) {
         return run_pipeline(node, true, state);
     }
 
@@ -543,7 +530,7 @@ static int run_node(const ast_node_t *node, shell_state_t *state)
             status = run_node(node->data.binary.right, state);
         }
         break;
-        case AST_BACKGROUND:
+    case AST_BACKGROUND:
         state->exit_warned = false;
         status = run_background(node->data.child, state);
         break;
@@ -566,9 +553,7 @@ static int run_node(const ast_node_t *node, shell_state_t *state)
         state->exit_warned = false;
         status = run_pipeline(node, false, state);
         break;
-    default:
-        status = 2;
-        break;
+    default: status = 2; break;
     }
 
     state->last_status = status;

@@ -103,11 +103,8 @@ int redir_apply(const ast_node_t *node)
             target = STDIN_FILENO;
             flags = O_RDONLY;
             break;
-        case AST_REDIR_OUT:
-            break;
-        case AST_REDIR_APPEND:
-            flags = O_WRONLY | O_CREAT | O_APPEND;
-            break;
+        case AST_REDIR_OUT: break;
+        case AST_REDIR_APPEND: flags = O_WRONLY | O_CREAT | O_APPEND; break;
         case AST_REDIR_RW:
             target = STDIN_FILENO;
             flags = O_RDWR | O_CREAT;
@@ -131,7 +128,7 @@ int redir_apply(const ast_node_t *node)
     return 0;
 }
 
-// 1р делает бэкап выбранного потока (если сохранён — пропускает)
+// 1р делает бэкап выбранного потока (если сохранён - пропускает)
 static int save_one_fd(int target, int saved[3])
 {
     if (saved[target] != -1) {
@@ -160,8 +157,8 @@ int redir_save_std(const ast_node_t *node, int saved[3])
         if (type == AST_REDIR_IN || type == AST_REDIR_RW) {
             if (save_one_fd(STDIN_FILENO, saved) != 0) goto fail;
         } else if (type == AST_REDIR_ALL || type == AST_REDIR_ALL_APP) {
-            if (save_one_fd(STDOUT_FILENO, saved) != 0 ||
-                save_one_fd(STDERR_FILENO, saved) != 0) goto fail;
+            if (save_one_fd(STDOUT_FILENO, saved) != 0 || save_one_fd(STDERR_FILENO, saved) != 0)
+                goto fail;
         } else {
             if (save_one_fd(STDOUT_FILENO, saved) != 0) goto fail;
         }

@@ -26,6 +26,7 @@ debug:
 
 test: $(TARGET)
 	sh tests/test.sh ./$(TARGET)
+	bash tests/test_run.sh ./$(TARGET)
 
 clean:
 	rm -f $(TARGET) myshell myshell_dbg mysh_dbg

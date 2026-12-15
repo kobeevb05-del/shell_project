@@ -30,8 +30,7 @@ static int set_signal(int sig, void (*handler)(int), int flags)
     struct sigaction action = {0};
     action.sa_handler = handler;
     action.sa_flags = flags;
-    if (sigemptyset(&action.sa_mask) == -1 ||
-        sigaction(sig, &action, NULL) == -1) {
+    if (sigemptyset(&action.sa_mask) == -1 || sigaction(sig, &action, NULL) == -1) {
         return sig_error("sigaction");
     }
     return 0;
@@ -56,10 +55,8 @@ int signals_init_interactive(pid_t *shell_pgid)
         }
     }
 
-    if (set_signal(SIGQUIT, SIG_IGN, 0) != 0 ||
-        set_signal(SIGTSTP, SIG_IGN, 0) != 0 ||
-        set_signal(SIGTTIN, SIG_IGN, 0) != 0 ||
-        set_signal(SIGTTOU, SIG_IGN, 0) != 0 ||
+    if (set_signal(SIGQUIT, SIG_IGN, 0) != 0 || set_signal(SIGTSTP, SIG_IGN, 0) != 0 ||
+        set_signal(SIGTTIN, SIG_IGN, 0) != 0 || set_signal(SIGTTOU, SIG_IGN, 0) != 0 ||
         set_signal(SIGINT, handle_sigint, 0) != 0 ||
         set_signal(SIGCHLD, handle_sigchld, SA_RESTART) != 0) {
         return 1;
@@ -83,12 +80,9 @@ int signals_init_noninteractive(void)
 
 int signals_restore_child(void)
 {
-    if (set_signal(SIGINT, SIG_DFL, 0) != 0 ||
-        set_signal(SIGQUIT, SIG_DFL, 0) != 0 ||
-        set_signal(SIGTSTP, SIG_DFL, 0) != 0 ||
-        set_signal(SIGTTIN, SIG_DFL, 0) != 0 ||
-        set_signal(SIGTTOU, SIG_DFL, 0) != 0 ||
-        set_signal(SIGCHLD, SIG_DFL, 0) != 0) {
+    if (set_signal(SIGINT, SIG_DFL, 0) != 0 || set_signal(SIGQUIT, SIG_DFL, 0) != 0 ||
+        set_signal(SIGTSTP, SIG_DFL, 0) != 0 || set_signal(SIGTTIN, SIG_DFL, 0) != 0 ||
+        set_signal(SIGTTOU, SIG_DFL, 0) != 0 || set_signal(SIGCHLD, SIG_DFL, 0) != 0) {
         return 1;
     }
     return 0;
@@ -110,8 +104,7 @@ int signals_set_terminal_pgrp(pid_t pgid)
 int signals_block_chld(sigset_t *old_mask)
 {
     sigset_t chld_mask;
-    if (sigemptyset(&chld_mask) == -1 ||
-        sigaddset(&chld_mask, SIGCHLD) == -1 ||
+    if (sigemptyset(&chld_mask) == -1 || sigaddset(&chld_mask, SIGCHLD) == -1 ||
         sigprocmask(SIG_BLOCK, &chld_mask, old_mask) == -1) {
         return sig_error("sigprocmask");
     }

@@ -6,9 +6,9 @@
 #include <stddef.h>
 
 typedef struct {
-    token_t *tokens;  /* Динамический массив токенов */
-    size_t count;     /* Сколько токенов записано */
-    size_t capacity;  /* На сколько токенов выделена память */
+    token_t *tokens; /* Динамический массив токенов */
+    size_t count;    /* Сколько токенов записано */
+    size_t capacity; /* На сколько токенов выделена память */
 } token_list_t;
 
 typedef struct {

@@ -1,0 +1,21 @@
+# Статический анализ: ошибки компилятора, анализатор clang и типичные баги.
+# Отключено:
+#   DeprecatedOrUnsafeBufferHandling - требует fprintf_s/memcpy_s, которых нет в glibc
+#   optin.taint                      - считает опасным запуск команд по PATH, а это работа shell
+#   easily-swappable-parameters      - ругается на любые два соседних параметра одного типа
+#   multi-level-implicit-...         - требует явного приведения для free(char **)
+#   not-null-terminated-result       - не понимает memcpy вместе с '\0' в поиске по PATH
+#   uninitialized.ArraySubscript     - не видит, что массив стадий конвейера уже заполнен
+Checks: >
+  -*,
+  clang-diagnostic-*,
+  clang-analyzer-*,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  -clang-analyzer-optin.taint.*,
+  -clang-analyzer-core.uninitialized.ArraySubscript,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-multi-level-implicit-pointer-conversion,
+  -bugprone-not-null-terminated-result
+WarningsAsErrors: '*'
+HeaderFilterRegex: 'src/.*\.h$'

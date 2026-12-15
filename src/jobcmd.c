@@ -18,7 +18,6 @@ static int print_errno(const char *name)
     return 1;
 }
 
-
 // выводит таблицу заданий
 int jobcmd_jobs(const ast_simple_t *command)
 {
@@ -52,8 +51,7 @@ int jobcmd_disown(const ast_simple_t *command)
     const char *spec = command->argc == 2 ? command->argv[1] : NULL;
     int id = jobs_resolve(spec);
     if (id < 0) {
-        fprintf(stderr, "mysh: disown: %s: no such job\n",
-                spec != NULL ? spec : "current");
+        fprintf(stderr, "mysh: disown: %s: no such job\n", spec != NULL ? spec : "current");
         return 1;
     }
     jobs_remove(id);
@@ -76,8 +74,7 @@ int jobcmd_fg(const ast_simple_t *command, shell_state_t *state)
     const char *spec = command->argc == 2 ? command->argv[1] : NULL;
     int id = jobs_resolve(spec);
     if (id < 0) {
-        fprintf(stderr, "mysh: fg: %s: no such job\n",
-                spec != NULL ? spec : "current");
+        fprintf(stderr, "mysh: fg: %s: no such job\n", spec != NULL ? spec : "current");
         return 1;
     }
 
@@ -120,8 +117,7 @@ int jobcmd_bg(const ast_simple_t *command, const shell_state_t *state)
     const char *spec = command->argc == 2 ? command->argv[1] : NULL;
     int id = jobs_resolve(spec);
     if (id < 0) {
-        fprintf(stderr, "mysh: bg: %s: no such job\n",
-                spec != NULL ? spec : "current");
+        fprintf(stderr, "mysh: bg: %s: no such job\n", spec != NULL ? spec : "current");
         return 1;
     }
 
@@ -155,13 +151,10 @@ static int parse_signal(const char *spec)
     static const struct {
         const char *name;
         int sig;
-    } table[] = {
-        {"HUP", SIGHUP},   {"INT", SIGINT},   {"QUIT", SIGQUIT},
-        {"KILL", SIGKILL}, {"TERM", SIGTERM}, {"STOP", SIGSTOP},
-        {"CONT", SIGCONT}, {"TSTP", SIGTSTP}, {"TTIN", SIGTTIN},
-        {"TTOU", SIGTTOU}, {"USR1", SIGUSR1}, {"USR2", SIGUSR2},
-        {"CHLD", SIGCHLD}, {"ALRM", SIGALRM}, {"PIPE", SIGPIPE}
-    };
+    } table[] = {{"HUP", SIGHUP},   {"INT", SIGINT},   {"QUIT", SIGQUIT}, {"KILL", SIGKILL},
+                 {"TERM", SIGTERM}, {"STOP", SIGSTOP}, {"CONT", SIGCONT}, {"TSTP", SIGTSTP},
+                 {"TTIN", SIGTTIN}, {"TTOU", SIGTTOU}, {"USR1", SIGUSR1}, {"USR2", SIGUSR2},
+                 {"CHLD", SIGCHLD}, {"ALRM", SIGALRM}, {"PIPE", SIGPIPE}};
 
     if (spec == NULL || spec[0] == '\0') {
         return -1;
@@ -171,7 +164,7 @@ static int parse_signal(const char *spec)
         char *end = NULL;
         errno = 0;
         long val = strtol(spec, &end, 10);
-        /* 0 — проверка существования процесса, 1..64 — стандартные и RT-сигналы */
+        /* 0 - проверка существования процесса, 1..64 - стандартные и RT-сигналы */
         enum { MAX_SIGNAL_NUM = 64 };
         if (*end != '\0' || errno == ERANGE || val < 0 || val > MAX_SIGNAL_NUM) {
             return -1;
@@ -213,8 +206,7 @@ int jobcmd_kill(const ast_simple_t *command)
         }
         sig = parse_signal(command->argv[2]);
         if (sig < 0) {
-            fprintf(stderr, "mysh: kill: %s: invalid signal specification\n",
-                    command->argv[2]);
+            fprintf(stderr, "mysh: kill: %s: invalid signal specification\n", command->argv[2]);
             return 1;
         }
         first_target = 3;
@@ -222,8 +214,7 @@ int jobcmd_kill(const ast_simple_t *command)
         const char *sig_spec = &command->argv[1][1];
         sig = parse_signal(sig_spec);
         if (sig < 0) {
-            fprintf(stderr, "mysh: kill: %s: invalid signal specification\n",
-                    sig_spec);
+            fprintf(stderr, "mysh: kill: %s: invalid signal specification\n", sig_spec);
             return 1;
         }
         first_target = 2;
@@ -256,10 +247,8 @@ int jobcmd_kill(const ast_simple_t *command)
         char *end = NULL;
         errno = 0;
         long long val = strtoll(target, &end, 10);
-        if (target[0] == '\0' || *end != '\0' || errno == ERANGE ||
-            val <= 0 || val > INT_MAX) {
-            fprintf(stderr, "mysh: kill: %s: arguments must be process or job IDs\n",
-                    target);
+        if (target[0] == '\0' || *end != '\0' || errno == ERANGE || val <= 0 || val > INT_MAX) {
+            fprintf(stderr, "mysh: kill: %s: arguments must be process or job IDs\n", target);
             exit_code = 1;
             continue;
         }

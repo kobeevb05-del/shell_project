@@ -138,8 +138,7 @@ static void promote_marker(int id)
 }
 
 // добавляет задание по возрастанию id, через освободившиеся номера
-int jobs_add(pid_t pgid, const pid_t *pids, size_t count,
-             const ast_node_t *node, job_state_t state)
+int jobs_add(pid_t pgid, const pid_t *pids, size_t count, const ast_node_t *node, job_state_t state)
 {
     if (job_count == job_capacity) {
         if (job_capacity > SIZE_MAX / sizeof(*jobs) / 2) {
@@ -177,16 +176,14 @@ int jobs_add(pid_t pgid, const pid_t *pids, size_t count,
         jobs[i] = jobs[i - 1];
     }
 
-    jobs[insert_pos] = (job_t){
-        .id = id,
-        .pgid = pgid,
-        .procs = procs,
-        .proc_count = count,
-        .state = state,
-        .last_status = 0,
-        .command = cmd,
-        .notified = (state == JOB_RUNNING)
-    };
+    jobs[insert_pos] = (job_t){.id = id,
+                               .pgid = pgid,
+                               .procs = procs,
+                               .proc_count = count,
+                               .state = state,
+                               .last_status = 0,
+                               .command = cmd,
+                               .notified = (state == JOB_RUNNING)};
     ++job_count;
     promote_marker(id);
     return id;
@@ -195,8 +192,7 @@ int jobs_add(pid_t pgid, const pid_t *pids, size_t count,
 // разбирает %n, %+, %-, NULL
 int jobs_resolve(const char *spec)
 {
-    if (spec == NULL || spec[0] == '\0' || strcmp(spec, "%+") == 0 ||
-        strcmp(spec, "%") == 0) {
+    if (spec == NULL || spec[0] == '\0' || strcmp(spec, "%+") == 0 || strcmp(spec, "%") == 0) {
         return find_job(current_id) != NULL ? current_id : -1;
     }
     if (strcmp(spec, "%-") == 0) {
@@ -254,8 +250,7 @@ void jobs_remove(int id)
         --job_count;
 
         if (current_id == id) {
-            current_id = find_job(previous_id) != NULL
-                ? previous_id : pick_fallback_id(0);
+            current_id = find_job(previous_id) != NULL ? previous_id : pick_fallback_id(0);
             previous_id = pick_fallback_id(current_id);
         } else if (previous_id == id) {
             previous_id = pick_fallback_id(current_id);
@@ -277,7 +272,6 @@ void jobs_free_all(void)
     current_id = 0;
     previous_id = 0;
 }
-
 
 // достаёт обычный код выхода из числа, которое вернул waitpid
 static int decode_wait_status(int status)
@@ -311,15 +305,15 @@ static void recompute_job_state(job_t *job)
         }
     }
 
-    if (any_running) {// хоть один процесс ещё крутится — всё задание в работе
+    if (any_running) { // хоть один процесс ещё крутится - всё задание в работе
         job->state = JOB_RUNNING;
-    } else if (any_stopped) { // живых нет, но есть на паузе — ставим Stopped и даём +
+    } else if (any_stopped) { // живых нет, но есть на паузе - ставим Stopped и даём +
         if (job->state != JOB_STOPPED) {
             job->notified = false;
             promote_marker(job->id);
         }
         job->state = JOB_STOPPED;
-    } else {// все вышли — задание готово, запоминаем код последнего в цепочке
+    } else { // все вышли - задание готово, запоминаем код последнего в цепочке
         if (job->state != JOB_DONE) {
             job->notified = false;
         }
@@ -390,7 +384,7 @@ static const char *state_name(job_state_t state)
     switch (state) {
     case JOB_RUNNING: return "Running";
     case JOB_STOPPED: return "Stopped";
-    case JOB_DONE:    return "Done";
+    case JOB_DONE: return "Done";
     }
     return "Unknown";
 }
@@ -399,8 +393,7 @@ static const char *state_name(job_state_t state)
 static void print_job_line(int fd, const job_t *job)
 {
     const char *suffix = job->state == JOB_RUNNING ? " &" : "";
-    dprintf(fd, "[%d]%c  %-24s%s%s\n",
-            job->id, marker_for(job->id), state_name(job->state),
+    dprintf(fd, "[%d]%c  %-24s%s%s\n", job->id, marker_for(job->id), state_name(job->state),
             job->command, suffix);
 }
 
@@ -408,7 +401,7 @@ static void print_job_line(int fd, const job_t *job)
 void jobs_notify(void)
 {
     jobs_poll();
-    for (size_t i = 0; i < job_count; ) {
+    for (size_t i = 0; i < job_count;) {
         if (jobs[i].state != JOB_RUNNING && !jobs[i].notified) {
             print_job_line(STDERR_FILENO, &jobs[i]);
             jobs[i].notified = true;
@@ -425,7 +418,7 @@ void jobs_notify(void)
 int jobs_print_list(void)
 {
     jobs_poll();
-    for (size_t i = 0; i < job_count; ) {
+    for (size_t i = 0; i < job_count;) {
         print_job_line(STDOUT_FILENO, &jobs[i]);
         jobs[i].notified = true;
         if (jobs[i].state == JOB_DONE) {
@@ -506,8 +499,8 @@ void jobs_hangup_all(void)
             if (kill(-jobs[i].pgid, SIGHUP) == -1 && errno != ESRCH) {
                 fprintf(stderr, "mysh: kill: %s\n", strerror(errno));
             }
-            if (jobs[i].state == JOB_STOPPED &&
-                kill(-jobs[i].pgid, SIGCONT) == -1 && errno != ESRCH) {
+            if (jobs[i].state == JOB_STOPPED && kill(-jobs[i].pgid, SIGCONT) == -1 &&
+                errno != ESRCH) {
                 fprintf(stderr, "mysh: kill: %s\n", strerror(errno));
             }
             continue;
@@ -519,15 +512,15 @@ void jobs_hangup_all(void)
             if (kill(jobs[i].procs[j].pid, SIGHUP) == -1 && errno != ESRCH) {
                 fprintf(stderr, "mysh: kill: %s\n", strerror(errno));
             }
-            if (jobs[i].state == JOB_STOPPED &&
-                kill(jobs[i].procs[j].pid, SIGCONT) == -1 && errno != ESRCH) {
+            if (jobs[i].state == JOB_STOPPED && kill(jobs[i].procs[j].pid, SIGCONT) == -1 &&
+                errno != ESRCH) {
                 fprintf(stderr, "mysh: kill: %s\n", strerror(errno));
             }
         }
     }
 }
 
-// ждёт задание на переднем плане 
+// ждёт задание на переднем плане
 // (если остановили через Ctrl-Z, оставляет в таблице)
 int jobs_wait_foreground(int id)
 {
@@ -604,7 +597,7 @@ int jobs_wait_all(void)
         jobs_update_process(pid, status);
     }
 
-    for (size_t i = 0; i < job_count; ) {
+    for (size_t i = 0; i < job_count;) {
         if (jobs[i].state == JOB_DONE) {
             jobs_remove(jobs[i].id);
         } else {
@@ -656,7 +649,7 @@ int jobs_wait_target(const char *arg)
             return 0;
         }
         int code = job->last_status;
-        if (job->state == JOB_DONE) {// паузу оставляем, Done удаляем
+        if (job->state == JOB_DONE) { // паузу оставляем, Done удаляем
             jobs_remove(id);
         }
         return code;
@@ -673,7 +666,7 @@ int jobs_wait_target(const char *arg)
 
     pid_t target_pid = (pid_t)val;
     int last_code = 127;
-    for (size_t i = 0; i < job_count; ++i) {// ищем PID в своей таблице
+    for (size_t i = 0; i < job_count; ++i) { // ищем PID в своей таблице
         for (size_t j = 0; j < jobs[i].proc_count; ++j) {
             if (jobs[i].procs[j].pid != target_pid) {
                 continue;
@@ -689,7 +682,7 @@ int jobs_wait_target(const char *arg)
                     break;
                 }
                 jobs_update_process(got, status);
-                job_t *cur = find_job(job_id);// обновляем индекс на случай сдвига
+                job_t *cur = find_job(job_id); // обновляем индекс на случай сдвига
                 if (cur == NULL) {
                     return last_code;
                 }

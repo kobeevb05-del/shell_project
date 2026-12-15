@@ -15,14 +15,11 @@ int comm_cd(const ast_simple_t *command)
     }
 
     if (command->argc == 2 && command->argv[1][0] == '-') {
-        fputs("mysh: cd: options and 'cd -' are not supported\n",
-              stderr);
+        fputs("mysh: cd: options and 'cd -' are not supported\n", stderr);
         return 2;
     }
 
-    const char *path = command->argc == 2
-        ? command->argv[1]
-        : getenv("HOME");
+    const char *path = command->argc == 2 ? command->argv[1] : getenv("HOME");
 
     if (path == NULL) {
         fputs("mysh: cd: HOME not set\n", stderr);
@@ -36,8 +33,7 @@ int comm_cd(const ast_simple_t *command)
 
     if (chdir(path) == -1) {
         int saved_errno = errno;
-        fprintf(stderr, "mysh: cd: %s: %s\n",
-                path, strerror(saved_errno));
+        fprintf(stderr, "mysh: cd: %s: %s\n", path, strerror(saved_errno));
         return 1;
     }
 
@@ -103,8 +99,7 @@ int comm_echo(const ast_simple_t *command)
     size_t first = 1;
     bool print_newline = true;
 
-    while (first < command->argc &&
-           strcmp(command->argv[first], "-n") == 0) {
+    while (first < command->argc && strcmp(command->argv[first], "-n") == 0) {
         print_newline = false;
         ++first;
     }
@@ -126,7 +121,6 @@ write_error:
     return 1;
 }
 
-
 int comm_help(const ast_simple_t *command)
 {
     if (command->argc != 1) {
@@ -134,15 +128,20 @@ int comm_help(const ast_simple_t *command)
         return 2;
     }
 
-    if (dprintf(STDOUT_FILENO,
-                "Built-in commands:\n"
-                "  cd [dir]         change the working directory\n"
-                "  pwd              print the current working directory\n"
-                "  echo [-n] [args] print arguments\n"
-                "  help             show this help message\n"
-                "  exec [cmd [args]] replace shell or apply redirections\n"
-                "  umask [mask]     display or set file mode creation mask\n"
-                "  exit [code]      exit the shell\n") < 0) {
+    if (dprintf(STDOUT_FILENO, "Built-in commands:\n"
+                               "  cd [dir]         change the working directory\n"
+                               "  pwd              print the current working directory\n"
+                               "  echo [-n] [args] print arguments\n"
+                               "  help             show this help message\n"
+                               "  exec [cmd [args]] replace shell or apply redirections\n"
+                               "  umask [mask]     display or set file mode creation mask\n"
+                               "  jobs             list jobs\n"
+                               "  fg [%%n]          move a job to the foreground\n"
+                               "  bg [%%n]          resume a stopped job in the background\n"
+                               "  kill [-s SIG | -SIG] pid | %%n ...  send a signal\n"
+                               "  wait [pid | %%n]  wait for background jobs\n"
+                               "  disown [%%n]      remove a job from the job table\n"
+                               "  exit [code]      exit the shell\n") < 0) {
         perror("mysh: help");
         return 1;
     }

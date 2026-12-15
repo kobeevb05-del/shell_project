@@ -55,8 +55,8 @@ ast_node_t *ast_node_new_unary(ast_type_t type, ast_node_t *child)
 
 bool ast_node_add_redirection(ast_node_t *node, ast_redir_type_t type, const char *path)
 {
-    if (node == NULL || (node->type != AST_SIMPLE && node->type != AST_SUBSHELL) ||
-        path == NULL || node->redirection_count == SIZE_MAX / sizeof(*node->redirections)) {
+    if (node == NULL || (node->type != AST_SIMPLE && node->type != AST_SUBSHELL) || path == NULL ||
+        node->redirection_count == SIZE_MAX / sizeof(*node->redirections)) {
         return false;
     }
 
@@ -66,14 +66,14 @@ bool ast_node_add_redirection(ast_node_t *node, ast_redir_type_t type, const cha
     }
 
     size_t count = node->redirection_count;
-    ast_redirection_t *redirections = realloc(node->redirections,
-                                              (count + 1) * sizeof(*redirections));
+    ast_redirection_t *redirections =
+        realloc(node->redirections, (count + 1) * sizeof(*redirections));
     if (redirections == NULL) {
         free(copy);
         return false;
     }
 
-    redirections[count] = (ast_redirection_t){ .type = type, .path = copy };
+    redirections[count] = (ast_redirection_t){.type = type, .path = copy};
     node->redirections = redirections;
     node->redirection_count = count + 1;
     return true;
@@ -97,13 +97,9 @@ void ast_node_free(ast_node_t *node)
     while (node != NULL) {
         ast_node_t *next = NULL;
         switch (node->type) {
-        case AST_SIMPLE:
-            ast_simple_free(node->data.simple);
-            break;
+        case AST_SIMPLE: ast_simple_free(node->data.simple); break;
         case AST_BACKGROUND:
-        case AST_SUBSHELL:
-            next = node->data.child;
-            break;
+        case AST_SUBSHELL: next = node->data.child; break;
         case AST_PIPE:
         case AST_AND:
         case AST_OR:
@@ -129,10 +125,10 @@ void ast_print_quoted(FILE *output, const char *text)
     for (const unsigned char *p = (const unsigned char *)text; *p != '\0'; ++p) {
         switch (*p) {
         case '\\': fputs("\\\\", output); break;
-        case '"':  fputs("\\\"", output); break;
-        case '\n': fputs("\\n", output);  break;
-        case '\t': fputs("\\t", output);  break;
-        case '\r': fputs("\\r", output);  break;
+        case '"': fputs("\\\"", output); break;
+        case '\n': fputs("\\n", output); break;
+        case '\t': fputs("\\t", output); break;
+        case '\r': fputs("\\r", output); break;
         default:
             if (*p < 0x20 || *p == 0x7f) {
                 fprintf(output, "\\x%02X", (unsigned int)*p);
@@ -167,25 +163,23 @@ static void indent(FILE *output, size_t depth)
 
 const char *ast_redir_symbol(ast_redir_type_t type)
 {
-    static const char *const operators[] = {
-        [AST_REDIR_IN] = "<", [AST_REDIR_OUT] = ">", [AST_REDIR_APPEND] = ">>",
-        [AST_REDIR_RW] = "<>", [AST_REDIR_ALL] = "&>", [AST_REDIR_ALL_APP] = "&>>"
-    };
-    return (size_t)type < sizeof(operators) / sizeof(operators[0])
-               ? operators[type] : "?";
+    static const char *const operators[] = {[AST_REDIR_IN] = "<",      [AST_REDIR_OUT] = ">",
+                                            [AST_REDIR_APPEND] = ">>", [AST_REDIR_RW] = "<>",
+                                            [AST_REDIR_ALL] = "&>",    [AST_REDIR_ALL_APP] = "&>>"};
+    return (size_t)type < sizeof(operators) / sizeof(operators[0]) ? operators[type] : "?";
 }
 
 static void print_node(FILE *output, const ast_node_t *node, size_t depth)
 {
     static const char *const names[] = {
-        [AST_SIMPLE] = "SIMPLE", [AST_PIPE] = "PIPE", [AST_AND] = "AND",
-        [AST_OR] = "OR", [AST_SEQUENCE] = "SEQUENCE",
-        [AST_BACKGROUND] = "BACKGROUND", [AST_SUBSHELL] = "SUBSHELL"
-    };
+        [AST_SIMPLE] = "SIMPLE",     [AST_PIPE] = "PIPE",
+        [AST_AND] = "AND",           [AST_OR] = "OR",
+        [AST_SEQUENCE] = "SEQUENCE", [AST_BACKGROUND] = "BACKGROUND",
+        [AST_SUBSHELL] = "SUBSHELL"};
 
     indent(output, depth);
-    fputs(node->type == AST_PIPE && node->data.binary.pipe_stderr
-              ? "PIPE_ERR" : names[node->type], output);
+    fputs(node->type == AST_PIPE && node->data.binary.pipe_stderr ? "PIPE_ERR" : names[node->type],
+          output);
     if (node->type == AST_SIMPLE) {
         const ast_simple_t *command = node->data.simple;
         for (size_t i = 0; i < command->argc; ++i) {
@@ -196,12 +190,9 @@ static void print_node(FILE *output, const ast_node_t *node, size_t depth)
     fputc('\n', output);
 
     switch (node->type) {
-    case AST_SIMPLE:
-        break;
+    case AST_SIMPLE: break;
     case AST_BACKGROUND:
-    case AST_SUBSHELL:
-        print_node(output, node->data.child, depth + 1);
-        break;
+    case AST_SUBSHELL: print_node(output, node->data.child, depth + 1); break;
     case AST_PIPE:
     case AST_AND:
     case AST_OR:

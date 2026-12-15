@@ -58,7 +58,7 @@ SIMPLE "echo" "x" "y"
   REDIR >> "out"
 TREE
 
-# Цифра в кавычках или перед пробелом — обычный аргумент.
+# Цифра в кавычках или перед пробелом - обычный аргумент.
 check_ast 'echo "2">file 2 >out' <<'TREE'
 SIMPLE "echo" "2" "2"
   REDIR > "file"

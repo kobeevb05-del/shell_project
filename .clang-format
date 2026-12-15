@@ -1,0 +1,12 @@
+#отступ 4 пробела, скобка функции на новой строке
+BasedOnStyle: LLVM
+Standard: Latest
+IndentWidth: 4
+ColumnLimit: 100
+BreakBeforeBraces: Linux
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortCaseLabelsOnASingleLine: true
+ReflowComments: false
+SortIncludes: Never
+InsertNewlineAtEOF: true

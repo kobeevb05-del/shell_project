@@ -28,10 +28,10 @@ enum {
 enum { INITIAL_CAPACITY = 128 };
 
 typedef struct {
-    char *text;         // строка
-    size_t length;      // колво введ символов 
-    size_t capacity;    // выделено памяти
-    size_t cursor;      // курсор от 0 до length
+    char *text;      // строка
+    size_t length;   // колво введ символов
+    size_t capacity; // выделено памяти
+    size_t cursor;   // курсор от 0 до length
 } editor_t;
 
 static int set_terminal(const struct termios *mode)
@@ -66,13 +66,13 @@ static bool write_all(const char *data, size_t size)
     while (size > 0) { // пока есть что писать
         ssize_t written = write(STDERR_FILENO, data, size);
         if (written == -1) {
-            if (errno == EINTR) { 
+            if (errno == EINTR) {
                 continue; // помешал сигнал, повтор
             }
             return false; // ошибка
         }
         data += written; // пропуск записанного
-        size -= (size_t)written; 
+        size -= (size_t)written;
     }
     return true;
 }
@@ -201,16 +201,13 @@ static lineedit_status_t edit_line(editor_t *editor)
             editor->text[editor->length++] = '\n';
             editor->text[editor->length] = '\0';
             return write_all("\n", 1) ? LINEEDIT_OK : LINEEDIT_ERROR;
-        case KEY_CTRL_C:
-            return write_all("^C\n", 3) ? LINEEDIT_INTERRUPTED : LINEEDIT_ERROR;
+        case KEY_CTRL_C: return write_all("^C\n", 3) ? LINEEDIT_INTERRUPTED : LINEEDIT_ERROR;
         case KEY_CTRL_D:
             if (editor->length == 0) {
                 return LINEEDIT_EOF;
             }
             break;
-        case KEY_BACKSPACE:
-            ok = erase_char(editor);
-            break;
+        case KEY_BACKSPACE: ok = erase_char(editor); break;
         case KEY_LEFT:
             if (editor->cursor > 0) {
                 --editor->cursor;
